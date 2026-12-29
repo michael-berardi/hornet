@@ -1647,8 +1647,8 @@ static char *handle_shell(NSDictionary *req) {
     if ([action isEqualToString:@"appInfo"]) {
         return bezel_json_from_obj(@{
             @"name": @"Hornet",
-            @"version": @"0.1.1",
-            @"bezelVersion": [NSString stringWithUTF8String:bezel_version() ?: "0.7.9"],
+            @"version": @"0.1.2",
+            @"bezelVersion": [NSString stringWithUTF8String:bezel_version() ?: "0.7.10"],
             @"clackVersion": @"0.10.11",
             @"platform": @"macos",
         });
@@ -1664,7 +1664,7 @@ static char *handle_shell(NSDictionary *req) {
 
     if ([action isEqualToString:@"checkUpdate"]) {
         if (getenv("HORNET_NO_UPDATE_CHECK") || getenv("BEZEL_NO_UPDATE_CHECK")) {
-            return bezel_json_from_obj(@{@"current": @"0.1.1", @"latest": [NSNull null], @"updateAvailable": @NO, @"releaseUrl": [NSNull null]});
+            return bezel_json_from_obj(@{@"current": @"0.1.2", @"latest": [NSNull null], @"updateAvailable": @NO, @"releaseUrl": [NSNull null]});
         }
         uint64_t ticket = bezel_ipc_defer();
         NSURL *u = [NSURL URLWithString:@"https://api.github.com/repos/michael-berardi/hornet/releases/latest"];
@@ -1675,16 +1675,16 @@ static char *handle_shell(NSDictionary *req) {
         NSURLSessionDataTask *dt = [gSession dataTaskWithRequest:mreq completionHandler:^(NSData *data, NSURLResponse *resp, NSError *error) {
             (void)resp;
             if (error || !data) {
-                resolve_obj(ticket, @{@"current": @"0.1.1", @"latest": [NSNull null], @"updateAvailable": @NO, @"releaseUrl": [NSNull null]});
+                resolve_obj(ticket, @{@"current": @"0.1.2", @"latest": [NSNull null], @"updateAvailable": @NO, @"releaseUrl": [NSNull null]});
                 return;
             }
             NSDictionary *d = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
             NSString *tag = [d[@"tag_name"] isKindOfClass:[NSString class]] ? d[@"tag_name"] : nil;
             NSString *latest = [tag hasPrefix:@"v"] ? [tag substringFromIndex:1] : tag;
             NSString *htmlUrl = [d[@"html_url"] isKindOfClass:[NSString class]] ? d[@"html_url"] : nil;
-            BOOL newer = (latest != nil && ![latest isEqualToString:@"0.1.1"] && [latest compare:@"0.1.1" options:NSNumericSearch] == NSOrderedDescending);
+            BOOL newer = (latest != nil && ![latest isEqualToString:@"0.1.2"] && [latest compare:@"0.1.2" options:NSNumericSearch] == NSOrderedDescending);
             resolve_obj(ticket, @{
-                @"current": @"0.1.1",
+                @"current": @"0.1.2",
                 @"latest": latest ?: (id)[NSNull null],
                 @"updateAvailable": @(newer),
                 @"releaseUrl": htmlUrl ?: (id)[NSNull null],
@@ -1943,7 +1943,7 @@ int bezel_app_start(void) {
         NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration defaultSessionConfiguration];
         cfg.TLSMinimumSupportedProtocolVersion = tls_protocol_version_TLSv12;
         cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
-        cfg.HTTPAdditionalHeaders = @{@"User-Agent": @"Hornet/0.1.1"};
+        cfg.HTTPAdditionalHeaders = @{@"User-Agent": @"Hornet/0.1.2"};
         gSysDelegate = [HornetSystemDelegate new];
         gSession = [NSURLSession sessionWithConfiguration:cfg delegate:gSysDelegate delegateQueue:nil];
 

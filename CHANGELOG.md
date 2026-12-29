@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2 — 2026-12-29
+
+- Rebuild on Bezel 0.7.10 for clean `--help` / `-h` exit-0 CLI handling without launching a GUI window, and align fallback Clack/Bezel version metadata.
+
 ## 0.1.1 — 2026-12-29
 
 - Add Update Contract v1 documentation (`docs/updates.md`) covering anonymous 24-hour GitHub Release checks, opt-out controls, SHA-256 + Apple Developer ID verification, and durable rollback.
