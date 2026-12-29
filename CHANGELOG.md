@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.3 — 2026-12-29
+
+### Changed
+
+- Rebuilt on Clack 0.10.12 and Bezel 0.7.13.
+- Refreshed stock Hornet vs. Buzz benchmarks on Hornet 0.2.3 (Bezel 0.7.13 + Clack 0.10.12).
+
 ## 0.2.2 — 2026-12-29
 
 ### Changed

@@ -3,18 +3,18 @@
   "hardware": "Mac17,14 (Apple M5 Max, 36 GB RAM)",
   "os": "macOS 27.0.1 (Apple Silicon)",
   "hornet": {
-    "version": "0.2.1",
-    "stack": "Bezel 0.7.12 + Clack 0.10.11",
+    "version": "0.2.3",
+    "stack": "Bezel 0.7.13 + Clack 0.10.12",
     "origin": "bezel://hornet",
     "bundleBytes": 1683456,
-    "binaryBytes": 890144,
+    "binaryBytes": 890176,
     "sidecarBytes": 0,
-    "coldStartMsRuns": [331.0,401.4,323.1,406.7,354.8],
-    "coldStartMedianMs": 354.8,
-    "hostRssKb": 87056,
+    "coldStartMsRuns": [423.8,369.9,381.9,347.5,410.1],
+    "coldStartMedianMs": 381.9,
+    "hostRssKb": 88048,
     "hostFootprintMb": 28.0,
-    "webContentFootprintMb": 29.0,
-    "totalFootprintMb": 57.0,
+    "webContentFootprintMb": 36.0,
+    "totalFootprintMb": 64.0,
     "memoryNote": "Fresh headless active workspace (demo channels, messages, markdown, reactions rendered)"
   },
   "buzz": {
@@ -24,12 +24,12 @@
     "bundleBytes": 220917760,
     "binaryBytes": 189215312,
     "sidecarBytes": 31555584,
-    "hostRssKb": 73824,
-    "hostFootprintMb": 50.0,
+    "hostRssKb": 79008,
+    "hostFootprintMb": 145.0,
     "webContentPid": 0,
     "webContentFootprintMb": 0,
-    "totalFootprintMb": 50.0,
-    "sessionAge": "23:25:49",
+    "totalFootprintMb": 145.0,
+    "sessionAge": "01-11:23:04",
     "memoryNote": "Observed running stock Buzz Desktop session (host PID verified directly; tauri.localhost WebContent PID verified via lsappinfo)"
   }
 }
