@@ -1,0 +1,12 @@
+.DS_Store
+build/
+dist/
+web/dist/
+web/node_modules/
+*.app
+*.dmg
+*.tar.gz
+*.zip
+/tmp-*
+tests/crypto_test
+tests/clack_test

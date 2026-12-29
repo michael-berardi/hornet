@@ -1,0 +1,35 @@
+{
+  "measuredDate": "2026-12-29",
+  "hardware": "Mac17,14 (Apple M5 Max, 36 GB RAM)",
+  "os": "macOS 27.0.1 (Apple Silicon)",
+  "hornet": {
+    "version": "0.1.0",
+    "stack": "Bezel 0.7.9 + Clack 0.10.11",
+    "origin": "bezel://hornet",
+    "bundleBytes": 1630208,
+    "binaryBytes": 838464,
+    "sidecarBytes": 0,
+    "coldStartMsRuns": [369.6,267.8,347.1,255.9,265.0],
+    "coldStartMedianMs": 267.8,
+    "hostRssKb": 80256,
+    "hostFootprintMb": 24.0,
+    "webContentFootprintMb": 46.0,
+    "totalFootprintMb": 70.0,
+    "memoryNote": "Fresh headless active workspace (demo channels, messages, markdown, reactions rendered)"
+  },
+  "buzz": {
+    "version": "1.0.21",
+    "stack": "Tauri v2 + Rust",
+    "origin": "tauri://localhost",
+    "bundleBytes": 220917760,
+    "binaryBytes": 189215312,
+    "sidecarBytes": 31555584,
+    "hostRssKb": 51408,
+    "hostFootprintMb": 47.0,
+    "webContentPid": 0,
+    "webContentFootprintMb": 0,
+    "totalFootprintMb": 47.0,
+    "sessionAge": "21:33:17",
+    "memoryNote": "Observed running stock Buzz Desktop session (host PID verified directly; tauri.localhost WebContent PID verified via lsappinfo)"
+  }
+}

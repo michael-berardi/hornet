@@ -1,0 +1,14 @@
+Hornet
+Copyright 2026 Pareto Cybernetics
+
+This product is a native Bezel + Clack desktop client implementing the open
+Buzz team-messaging protocol (Nostr NIP-29, NIP-44, NIP-98, Blossom media,
+encrypted read-state, starred chats, sidebar ordering, and Buzz v1 plugins).
+
+Buzz protocol and open-source desktop client reference:
+  Block, Inc. — https://github.com/block/buzz and https://github.com/block/buzz-app
+  Licensed under the Apache License, Version 2.0.
+
+Built with:
+  Bezel — https://github.com/michael-berardi/bezel (Apache-2.0)
+  Clack — https://github.com/michael-berardi/clack (Apache-2.0)

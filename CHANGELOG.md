@@ -1,0 +1,21 @@
+# Changelog
+
+## 0.1.0 — 2026-12-29
+
+Initial open-source release of Hornet — a native Bezel + Clack desktop client for Buzz.
+
+- Native macOS Keychain custody (`com.paretocybernetics.hornet`) with one-click
+  import from existing Buzz Desktop installations and `nsec1` / hex keys.
+- Native C11 cryptography verified against official BIP-340 Schnorr and NIP-44 v2
+  test vectors, plus NIP-98 HTTP auth and Blossom `kind 24242` (`X-SHA-256`) media auth.
+- Full Buzz messaging workflow: multi-community switcher, public & private channels,
+  direct messages (kind `41010`, membership notices `44100`/`44101`, edits `40003`, NIP-42 `22242`), threads (NIP-10), emoji reactions (`kind 7`),
+  deletions (`kind 5`), GFM markdown, `@mention` and `#channel` autocomplete, voice
+  notes, image lightbox, full-text search (`Cmd+F`), and quick switcher (`Cmd+K`).
+- Built-in drag-and-drop sidebar ordering synced across devices via Buzz's encrypted
+  `channel-workspace-sort` NIP-44 register format, plus Buzz `apiVersion: 1` plugin
+  loader and Buzz plugin import.
+- Cross-device encrypted read-state (NIP-RS `read-state:<32-hex>`),
+  starred chats (`channel-stars`), native macOS Dock unread badge, macOS notifications,
+  `hornet://` & `buzz://` deep links, bounded 256 MB Blossom media cache, and local
+  CLI agent runner using tools already on `PATH`.

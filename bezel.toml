@@ -1,0 +1,73 @@
+[app]
+name = "Hornet"
+version = "0.1.0"
+web = "web/dist"
+origin = "bezel://hornet"
+single_instance = "com.paretocybernetics.hornet"
+
+[window]
+title = "Hornet"
+width = 1280
+height = 820
+min_width = 520
+min_height = 420
+center = true
+resizable = true
+title_bar = "overlay"
+traffic_light_position = [16, 22]
+file_drops = true
+
+[security]
+capabilities = [
+  "window:control",
+  "events",
+  "opener",
+  "dialog",
+  "clipboard:write",
+  "app:info",
+  "native:identity",
+  "native:relay",
+  "native:media",
+  "native:store",
+  "native:plugins",
+  "native:shell",
+  "native:agents"
+]
+media = ["microphone", "camera"]
+csp = "default-src 'self'; script-src 'self' blob:; worker-src blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; object-src 'none'"
+
+[native]
+clack_sources = [
+  "native/hornet_nostr.cl",
+  "native/hornet_host.cl"
+]
+c_sources = [
+  "native/hornet_crypto.c"
+]
+macos_c_sources = [
+  "native/hornet_macos.m"
+]
+macos_frameworks = [
+  "Cocoa",
+  "WebKit",
+  "JavaScriptCore",
+  "Security",
+  "UserNotifications",
+  "IOKit",
+  "UniformTypeIdentifiers",
+  "Foundation"
+]
+macos_link_libs = ["sqlite3"]
+
+[bundle]
+identifier = "com.paretocybernetics.hornet"
+executable = "hornet"
+icon = "assets/icon.icns"
+category = "social-networking"
+copyright = "Copyright © 2026 Pareto Cybernetics"
+minimum_macos = "14.0"
+info_plist = "Info.plist"
+entitlements = "Entitlements.plist"
+
+[updates]
+repo = "michael-berardi/hornet"
