@@ -3,7 +3,7 @@
   "hardware": "Mac17,14 (Apple M5 Max, 36 GB RAM)",
   "os": "macOS 27.0.1 (Apple Silicon)",
   "hornet": {
-    "version": "0.1.0",
+    "version": "0.1.1",
     "stack": "Bezel 0.7.9 + Clack 0.10.11",
     "origin": "bezel://hornet",
     "bundleBytes": 1630208,

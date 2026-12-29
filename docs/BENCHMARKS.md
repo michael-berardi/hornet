@@ -4,7 +4,7 @@ All measurements were recorded on **2026-12-29** on an **Apple M5 Max (Mac17,14,
 
 ## Stock Baselines
 
-- **Hornet `0.1.0`** — release bundle built via `./scripts/build-app.sh` (`bezel 0.7.9` + `clack 0.10.11`), signed with Apple Developer ID, default configuration, active workspace rendered (channels, starred items, direct messages, markdown, reactions, composer).
+- **Hornet `0.1.1`** — release bundle built via `./scripts/build-app.sh` (`bezel 0.7.9` + `clack 0.10.11`), signed with Apple Developer ID, default configuration, active workspace rendered (channels, starred items, direct messages, markdown, reactions, composer).
 - **Stock Buzz `1.0.21`** — unmodified upstream `/Applications/Buzz.app` (`xyz.block.buzz.desktop`, Tauri v2 + Rust), default configuration, stock installation.
 
 Nothing was stripped or tuned on either baseline. Raw machine-readable output is stored in [`docs/bench-results.json`](bench-results.json) and reproduced with:
@@ -15,7 +15,7 @@ Nothing was stripped or tuned on either baseline. Raw machine-readable output is
 
 ## Head-to-Head Results
 
-| Measurement | Hornet 0.1.0 (Bezel + Clack) | Stock Buzz 1.0.21 (Tauri v2 + Rust) | Difference |
+| Measurement | Hornet 0.1.1 (Bezel + Clack) | Stock Buzz 1.0.21 (Tauri v2 + Rust) | Difference |
 | --- | ---: | ---: | ---: |
 | App bundle on disk (`du -sk`) | **1.55 MB** (1,630,208 B) | 210.7 MB (220,917,760 B) | **135× smaller** |
 | Main native executable (`stat -f%z`) | **819 KB** (838,464 B) | 180.5 MB (189,215,312 B) | **226× smaller** |

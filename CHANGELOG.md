@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1 — 2026-12-29
+
+- Add Update Contract v1 documentation (`docs/updates.md`) covering anonymous 24-hour GitHub Release checks, opt-out controls, SHA-256 + Apple Developer ID verification, and durable rollback.
+
 ## 0.1.0 — 2026-12-29
 
 Initial open-source release of Hornet — a native Bezel + Clack desktop client for Buzz.

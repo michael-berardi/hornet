@@ -6,7 +6,7 @@ A native Bezel and Clack desktop client for Buzz relays — 135× smaller on dis
 
 [Website](https://paretocybernetics.com/projects/hornet/) · [Benchmarks](docs/BENCHMARKS.md) · [Architecture](docs/ARCHITECTURE.md) · [Releases](https://github.com/michael-berardi/hornet/releases) · [Changelog](CHANGELOG.md)
 
-| Metric (Apple M5 Max, macOS 27.0.1, 2026-12-29) | Hornet 0.1.0 (Bezel + Clack) | Stock Buzz 1.0.21 (Tauri v2) | Advantage |
+| Metric (Apple M5 Max, macOS 27.0.1, 2026-12-29) | Hornet 0.1.1 (Bezel + Clack) | Stock Buzz 1.0.21 (Tauri v2) | Advantage |
 | --- | ---: | ---: | ---: |
 | App bundle on disk | **1.55 MB** | 210.7 MB | **135× smaller** |
 | Main native executable | **819 KB** | 180.5 MB | **226× smaller** |
@@ -17,7 +17,7 @@ A native Bezel and Clack desktop client for Buzz relays — 135× smaller on dis
 
 Measured stock vs. stock with `scripts/bench-vs-buzz.sh`. Full methodology and native cryptography timings are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
-![Hornet 0.1.0 desktop workspace on macOS showing community rail, drag-and-drop sidebar sections, channels, markdown messages, reactions, and composer](docs/assets/hornet-workspace.webp)
+![Hornet 0.1.1 desktop workspace on macOS showing community rail, drag-and-drop sidebar sections, channels, markdown messages, reactions, and composer](docs/assets/hornet-workspace.webp)
 
 ## Why Hornet
 
