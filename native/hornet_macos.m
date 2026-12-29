@@ -14,6 +14,7 @@
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
 #import <UserNotifications/UserNotifications.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
 #import <CommonCrypto/CommonDigest.h>
 #include <fcntl.h>
@@ -37,6 +38,20 @@ static NSString *const kBuzzKeychainService = @"xyz.block.buzz.desktop.identity"
 static NSString *const kBuzzKeychainAccount = @"human";
 static const uint64_t kMediaCacheMaxBytes = 256ULL * 1024ULL * 1024ULL;
 static const NSUInteger kMaxUploadBytes = 50U * 1024U * 1024U;
+
+static NSString *hornet_app_version(void) {
+    NSString *v = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    return ([v isKindOfClass:[NSString class]] && v.length > 0) ? v : @"0.2.1";
+}
+
+static NSString *infer_mime_for_path(NSString *path) {
+    NSString *ext = [path pathExtension].lowercaseString;
+    if (ext.length > 0) {
+        UTType *ut = [UTType typeWithFilenameExtension:ext];
+        if (ut.preferredMIMEType.length > 0) return ut.preferredMIMEType;
+    }
+    return @"application/octet-stream";
+}
 
 /* ---- Global native state (protected by gStateLock) ---- */
 static NSLock *gStateLock = nil;
@@ -1329,6 +1344,87 @@ static void fetch_blossom_bytes(NSString *relayHttpUrl, NSString *mediaUrl, NSSt
     [dt resume];
 }
 
+static char *upload_media_bytes(NSString *relayHttp, NSString *filename, NSString *mimeType, NSData *raw, BOOL includePreview) {
+    if (!relayHttp || !is_allowed_network_url(relayHttp)) {
+        return bezel_ipc_error("invalid relay URL for upload");
+    }
+    if (!raw || raw.length == 0 || raw.length > kMaxUploadBytes) {
+        return bezel_ipc_error("upload payload is empty or exceeds 50 MB limit");
+    }
+
+    uint8_t digest[32];
+    hornet_sha256((const uint8_t *)raw.bytes, raw.length, digest);
+    char shaHex[65];
+    hornet_hex_encode(digest, 32, shaHex);
+    NSString *shaStr = [NSString stringWithUTF8String:shaHex];
+
+    NSError *authErr = nil;
+    NSString *auth = build_blossom_auth(@"upload", shaStr, [@"Upload " stringByAppendingString:filename], &authErr);
+    if (!auth) return bezel_ipc_error(authErr.localizedDescription.UTF8String ?: "Blossom upload auth failed");
+
+    NSURL *uploadUrl = [NSURL URLWithString:[relayHttp stringByAppendingString:@"/upload"]];
+    NSMutableURLRequest *mreq = [NSMutableURLRequest requestWithURL:uploadUrl];
+    mreq.HTTPMethod = @"PUT";
+    mreq.HTTPBody = raw;
+    mreq.timeoutInterval = 60.0;
+    [mreq setValue:auth forHTTPHeaderField:@"Authorization"];
+    [mreq setValue:mimeType forHTTPHeaderField:@"Content-Type"];
+    [mreq setValue:shaStr forHTTPHeaderField:@"X-SHA-256"];
+
+    uint64_t ticket = bezel_ipc_defer();
+    NSURLSessionDataTask *dt = [gSession dataTaskWithRequest:mreq completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        if (error) {
+            bezel_ipc_reject(ticket, error.localizedDescription.UTF8String ?: "Upload failed");
+            return;
+        }
+        NSHTTPURLResponse *http = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
+        if (!http || http.statusCode < 200 || http.statusCode >= 300) {
+            NSString *txt = data ? ([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"") : @"";
+            NSString *msg = [NSString stringWithFormat:@"Upload failed (%ld): %@", (long)(http ? http.statusCode : 0), txt];
+            bezel_ipc_reject(ticket, msg.UTF8String);
+            return;
+        }
+        NSDictionary *desc = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        NSString *finalUrl = ([desc isKindOfClass:[NSDictionary class]] && [desc[@"url"] isKindOfClass:[NSString class]])
+            ? desc[@"url"]
+            : [NSString stringWithFormat:@"%@/media/%@", relayHttp, shaStr];
+        NSString *finalSha = ([desc isKindOfClass:[NSDictionary class]] && [desc[@"sha256"] isKindOfClass:[NSString class]])
+            ? [desc[@"sha256"] lowercaseString] : shaStr;
+        NSString *finalMime = ([desc isKindOfClass:[NSDictionary class]] && [desc[@"type"] isKindOfClass:[NSString class]])
+            ? desc[@"type"] : mimeType;
+
+        if (is_valid_sha256_hex(finalSha) && raw.length <= kMaxUploadBytes) {
+            NSString *cacheKey = [NSString stringWithFormat:@"%@_%@", sha256_prefix16(relayHttp), finalSha];
+            NSString *cacheFile = [hornet_media_cache_dir() stringByAppendingPathComponent:cacheKey];
+            NSString *metaFile = [cacheFile stringByAppendingString:@".mime"];
+            [raw writeToFile:cacheFile atomically:YES];
+            enforce_private_file_perms(cacheFile);
+            [finalMime writeToFile:metaFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            enforce_private_file_perms(metaFile);
+            enforce_media_cache_limit();
+        }
+
+        NSMutableDictionary *result = [NSMutableDictionary dictionaryWithDictionary:@{
+            @"url": finalUrl,
+            @"sha256": finalSha,
+            @"mimeType": finalMime,
+            @"filename": filename,
+            @"size": @(raw.length),
+        }];
+        if ([desc isKindOfClass:[NSDictionary class]] && [desc[@"dim"] isKindOfClass:[NSString class]]) {
+            result[@"dim"] = desc[@"dim"];
+        }
+        if (includePreview && [finalMime hasPrefix:@"image/"] && raw.length <= (8U * 1024U * 1024U)) {
+            NSString *previewB64 = [raw base64EncodedStringWithOptions:0];
+            result[@"previewDataUrl"] = [NSString stringWithFormat:@"data:%@;base64,%@", finalMime, previewB64];
+        }
+        resolve_obj(ticket, result);
+    }];
+    dt.taskDescription = [@"blossom-origin:" stringByAppendingString:relayHttp];
+    [dt resume];
+    return NULL;
+}
+
 static char *handle_media(NSDictionary *req) {
     NSString *action = [req[@"action"] isKindOfClass:[NSString class]] ? req[@"action"] : @"";
 
@@ -1337,65 +1433,35 @@ static char *handle_media(NSDictionary *req) {
         NSString *filename = [req[@"filename"] isKindOfClass:[NSString class]] ? req[@"filename"] : @"attachment";
         NSString *mimeType = [req[@"mimeType"] isKindOfClass:[NSString class]] ? req[@"mimeType"] : @"application/octet-stream";
         NSString *b64 = [req[@"base64"] isKindOfClass:[NSString class]] ? req[@"base64"] : @"";
-        if (!relayHttp || !is_allowed_network_url(relayHttp)) {
-            return bezel_ipc_error("invalid relay URL for upload");
-        }
         NSData *raw = [[NSData alloc] initWithBase64EncodedString:b64 options:NSDataBase64DecodingIgnoreUnknownCharacters];
-        if (!raw || raw.length == 0 || raw.length > kMaxUploadBytes) {
-            return bezel_ipc_error("upload payload is empty or exceeds 50 MB limit");
+        return upload_media_bytes(relayHttp, filename, mimeType, raw, NO);
+    }
+
+    if ([action isEqualToString:@"uploadPath"]) {
+        NSString *relayHttp = origin_of_url(req[@"relayHttpUrl"]);
+        NSString *path = [req[@"path"] isKindOfClass:[NSString class]] ? req[@"path"] : @"";
+        if (path.length == 0) {
+            return bezel_ipc_error("missing file path for upload");
         }
-
-        uint8_t digest[32];
-        hornet_sha256((const uint8_t *)raw.bytes, raw.length, digest);
-        char shaHex[65];
-        hornet_hex_encode(digest, 32, shaHex);
-        NSString *shaStr = [NSString stringWithUTF8String:shaHex];
-
-        NSError *authErr = nil;
-        NSString *auth = build_blossom_auth(@"upload", shaStr, [@"Upload " stringByAppendingString:filename], &authErr);
-        if (!auth) return bezel_ipc_error(authErr.localizedDescription.UTF8String ?: "Blossom upload auth failed");
-
-        NSURL *uploadUrl = [NSURL URLWithString:[relayHttp stringByAppendingString:@"/upload"]];
-        NSMutableURLRequest *mreq = [NSMutableURLRequest requestWithURL:uploadUrl];
-        mreq.HTTPMethod = @"PUT";
-        mreq.HTTPBody = raw;
-        mreq.timeoutInterval = 60.0;
-        [mreq setValue:auth forHTTPHeaderField:@"Authorization"];
-        [mreq setValue:mimeType forHTTPHeaderField:@"Content-Type"];
-        [mreq setValue:shaStr forHTTPHeaderField:@"X-SHA-256"];
-
-        uint64_t ticket = bezel_ipc_defer();
-        NSURLSessionDataTask *dt = [gSession dataTaskWithRequest:mreq completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-            if (error) {
-                bezel_ipc_reject(ticket, error.localizedDescription.UTF8String ?: "Upload failed");
-                return;
-            }
-            NSHTTPURLResponse *http = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
-            if (!http || http.statusCode < 200 || http.statusCode >= 300) {
-                NSString *txt = data ? ([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"") : @"";
-                NSString *msg = [NSString stringWithFormat:@"Upload failed (%ld): %@", (long)(http ? http.statusCode : 0), txt];
-                bezel_ipc_reject(ticket, msg.UTF8String);
-                return;
-            }
-            NSDictionary *desc = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-            NSString *finalUrl = ([desc isKindOfClass:[NSDictionary class]] && [desc[@"url"] isKindOfClass:[NSString class]])
-                ? desc[@"url"]
-                : [NSString stringWithFormat:@"%@/media/%@", relayHttp, shaStr];
-            NSString *finalSha = ([desc isKindOfClass:[NSDictionary class]] && [desc[@"sha256"] isKindOfClass:[NSString class]])
-                ? desc[@"sha256"] : shaStr;
-            NSString *finalMime = ([desc isKindOfClass:[NSDictionary class]] && [desc[@"type"] isKindOfClass:[NSString class]])
-                ? desc[@"type"] : mimeType;
-            resolve_obj(ticket, @{
-                @"url": finalUrl,
-                @"sha256": finalSha,
-                @"mimeType": finalMime,
-                @"filename": filename,
-                @"size": @(raw.length),
-            });
-        }];
-        dt.taskDescription = [@"blossom-origin:" stringByAppendingString:relayHttp];
-        [dt resume];
-        return NULL;
+        BOOL isDir = NO;
+        NSFileManager *fm = [NSFileManager defaultManager];
+        if (![fm fileExistsAtPath:path isDirectory:&isDir] || isDir) {
+            return bezel_ipc_error("dropped path is not a readable file");
+        }
+        NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
+        unsigned long long fileSize = [attrs fileSize];
+        if (fileSize == 0 || fileSize > kMaxUploadBytes) {
+            return bezel_ipc_error("file is empty or exceeds 50 MB limit");
+        }
+        NSError *readErr = nil;
+        NSData *raw = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:&readErr];
+        if (!raw || readErr) {
+            return bezel_ipc_error(readErr.localizedDescription.UTF8String ?: "could not read file for upload");
+        }
+        NSString *filename = [path lastPathComponent];
+        if (filename.length == 0) filename = @"attachment";
+        NSString *mimeType = infer_mime_for_path(path);
+        return upload_media_bytes(relayHttp, filename, mimeType, raw, YES);
     }
 
     if ([action isEqualToString:@"fetch"]) {
@@ -1791,19 +1857,38 @@ static char *handle_shell(NSDictionary *req) {
         __block NSDictionary *res = nil;
         void (^readBlock)(void) = ^{
             NSPasteboard *pb = [NSPasteboard generalPasteboard];
-            NSData *png = [pb dataForType:NSPasteboardTypePNG];
-            if (!png) {
+            NSData *imgData = [pb dataForType:NSPasteboardTypePNG];
+            NSString *mime = @"image/png";
+            NSString *fname = @"pasted-image.png";
+            if (!imgData) {
                 NSData *tiff = [pb dataForType:NSPasteboardTypeTIFF];
                 if (tiff) {
                     NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:tiff];
-                    png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+                    imgData = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
                 }
             }
-            if (png && png.length > 0 && png.length <= kMaxUploadBytes) {
+            if (!imgData) {
+                NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[NSURL.class]
+                                                           options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+                NSURL *first = urls.firstObject;
+                if (first && first.isFileURL) {
+                    NSString *ext = first.pathExtension.lowercaseString;
+                    UTType *ut = ext.length > 0 ? [UTType typeWithFilenameExtension:ext] : nil;
+                    if (ut && [ut conformsToType:UTTypeImage]) {
+                        NSData *fileBytes = [NSData dataWithContentsOfURL:first options:NSDataReadingMappedIfSafe error:nil];
+                        if (fileBytes && fileBytes.length > 0 && fileBytes.length <= kMaxUploadBytes) {
+                            imgData = fileBytes;
+                            mime = ut.preferredMIMEType ?: @"image/png";
+                            fname = first.lastPathComponent.length > 0 ? first.lastPathComponent : @"pasted-image.png";
+                        }
+                    }
+                }
+            }
+            if (imgData && imgData.length > 0 && imgData.length <= kMaxUploadBytes) {
                 res = @{
-                    @"base64": [png base64EncodedStringWithOptions:0],
-                    @"mimeType": @"image/png",
-                    @"filename": @"pasted-image.png",
+                    @"base64": [imgData base64EncodedStringWithOptions:0],
+                    @"mimeType": mime,
+                    @"filename": fname,
                 };
             }
         };
@@ -1834,8 +1919,8 @@ static char *handle_shell(NSDictionary *req) {
     if ([action isEqualToString:@"appInfo"]) {
         return bezel_json_from_obj(@{
             @"name": @"Hornet",
-            @"version": @"0.1.2",
-            @"bezelVersion": [NSString stringWithUTF8String:bezel_version() ?: "0.7.10"],
+            @"version": hornet_app_version(),
+            @"bezelVersion": [NSString stringWithUTF8String:bezel_version() ?: "0.7.12"],
             @"clackVersion": @"0.10.11",
             @"platform": @"macos",
         });
@@ -2130,7 +2215,7 @@ int bezel_app_start(void) {
         NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration defaultSessionConfiguration];
         cfg.TLSMinimumSupportedProtocolVersion = tls_protocol_version_TLSv12;
         cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
-        cfg.HTTPAdditionalHeaders = @{@"User-Agent": @"Hornet/0.1.2"};
+        cfg.HTTPAdditionalHeaders = @{@"User-Agent": [NSString stringWithFormat:@"Hornet/%@", hornet_app_version()]};
         gSysDelegate = [HornetSystemDelegate new];
         gSession = [NSURLSession sessionWithConfiguration:cfg delegate:gSysDelegate delegateQueue:nil];
 

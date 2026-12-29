@@ -1,5 +1,8 @@
 import http from "node:http";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -50,6 +53,32 @@ const server = http.createServer((req, res) => {
         supported_nips: [1, 9, 10, 11, 29, 42, 44, 50, 98],
       }),
     );
+    return;
+  }
+  if (req.method === "PUT" && req.url === "/upload") {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const body = Buffer.concat(chunks);
+      const actualSha = crypto.createHash("sha256").update(body).digest("hex");
+      const hdrSha = String(req.headers["x-sha-256"] || "").toLowerCase();
+      const auth = String(req.headers.authorization || "");
+      if (!auth.startsWith("Nostr ") || hdrSha !== actualSha) {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "authentication failed" }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          url: `http://127.0.0.1:${server.address().port}/media/${actualSha}.png`,
+          sha256: actualSha,
+          type: String(req.headers["content-type"] || "image/png"),
+          size: body.length,
+          dim: "1x1"
+        })
+      );
+    });
     return;
   }
   if (req.url === `/media/${VALID_SHA}`) {
@@ -105,6 +134,12 @@ server.on("upgrade", (req, socket) => {
 
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const { port } = server.address();
+
+const uploadFixturePath = path.join(os.tmpdir(), `hornet-e2e-upload-${process.pid}.png`);
+fs.writeFileSync(
+  uploadFixturePath,
+  Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64")
+);
 
 try {
   const { stdout } = await execFileAsync(HORNET_BIN, [
@@ -203,6 +238,13 @@ try {
       await window.bezel.invoke('native.agents', { action: 'kill', id: 'e2e-pty' });
       for (let i = 0; i < 40 && !ptyExited; i++) await new Promise(r => setTimeout(r, 50));
 
+      // 8b. Blossom PUT /upload via native.media.uploadPath (Finder drag-drop path)
+      const uploaded = await window.bezel.invoke('native.media', {
+        action: 'uploadPath',
+        relayHttpUrl: base,
+        path: '${uploadFixturePath}'
+      });
+
       // 9. Built-in plugin list includes builtin:true
       const plist = await window.bezel.invoke('native.plugins', { action: 'list' });
       const builtinOk = plist.plugins.some(p => p.id === 'hornet.sidebar-order' && p.builtin === true);
@@ -221,7 +263,11 @@ try {
         mismatchRejected,
         redirectBlocked,
         agentBlocked,
-        validMediaSize: okMedia.size
+        validMediaSize: okMedia.size,
+        uploadedSize: uploaded.size,
+        uploadedMime: uploaded.mimeType,
+        uploadedDim: uploaded.dim,
+        uploadedPreview: Boolean(uploaded.previewDataUrl && uploaded.previewDataUrl.startsWith('data:image/png;base64,'))
       };
     `,
   ]);
@@ -241,7 +287,12 @@ try {
   assert.equal(res.ptySpawned, true, 'Allowlisted zsh PTY must spawn');
   assert.equal(res.ptyExited, true, 'PTY kill must terminate interactive zsh cleanly');
   assert.equal(res.builtinOk, true, 'Built-in plugin must report builtin:true');
+  assert.equal(res.uploadedSize, 70, 'Blossom uploadPath must upload exact PNG byte length');
+  assert.equal(res.uploadedMime, 'image/png', 'Blossom uploadPath must infer image/png');
+  assert.equal(res.uploadedDim, '1x1', 'Blossom uploadPath must preserve dim from relay');
+  assert.equal(res.uploadedPreview, true, 'Blossom uploadPath must return previewDataUrl for images');
   console.log("E2E SECURITY + WS + BLOSSOM PASSED:", JSON.stringify(res));
 } finally {
+  try { fs.unlinkSync(uploadFixturePath); } catch {}
   server.close();
 }

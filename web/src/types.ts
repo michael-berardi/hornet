@@ -263,6 +263,8 @@ export interface UploadedMedia {
   mimeType: string;
   filename: string;
   size: number;
+  dim?: string;
+  previewDataUrl?: string;
 }
 
 export interface FetchedMedia {

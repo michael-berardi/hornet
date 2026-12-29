@@ -177,6 +177,12 @@ export const nativeMedia = {
       mimeType,
       base64
     }),
+  uploadPath: (relayHttpUrl: string, path: string) =>
+    invoke<UploadedMedia>("native.media", {
+      action: "uploadPath",
+      relayHttpUrl,
+      path
+    }),
   fetch: (relayHttpUrl: string, url: string, sha256?: string) =>
     invoke<FetchedMedia>("native.media", {
       action: "fetch",
@@ -279,7 +285,13 @@ export const nativeShell = {
   checkUpdate: () => invoke<UpdateInfo>("native.shell", { action: "checkUpdate" }),
   onDeepLink: (fn: (p: { url: string }) => void) => onNativeEvent("hornet:deep-link", fn),
   onNotificationClick: (fn: (p: { communityId: string; channelId: string }) => void) =>
-    onNativeEvent("hornet:notification-click", fn)
+    onNativeEvent("hornet:notification-click", fn),
+  onFileDrop: (fn: (p: { paths?: string[]; x?: number; y?: number }) => void) =>
+    onNativeEvent("bezel:drop", fn),
+  onDragEnter: (fn: (p: { paths?: string[]; x?: number; y?: number }) => void) =>
+    onNativeEvent("bezel:drag-enter", fn),
+  onDragLeave: (fn: () => void) =>
+    onNativeEvent("bezel:drag-leave", fn)
 };
 
 export const nativeAgents = {

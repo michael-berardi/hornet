@@ -1,6 +1,6 @@
 [app]
 name = "Hornet"
-version = "0.2.0"
+version = "0.2.1"
 web = "web/dist"
 origin = "bezel://hornet"
 single_instance = "com.paretocybernetics.hornet"

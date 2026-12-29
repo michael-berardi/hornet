@@ -157,6 +157,8 @@ export interface AppState {
   replyToMessageId: string | null;
   editingMessageId: string | null;
   pendingAttachments: MediaAttachment[];
+  uploadingCount: number;
+  fileDragging: boolean;
   mediaDataUrls: Record<string, string>;
   revealedExternalMedia: Record<string, boolean>;
   lightbox: LightboxItem | null;
@@ -182,6 +184,7 @@ export class HornetStore {
   state: AppState;
   private pendingEdits = new Map<string, MessageEdit[]>();
   private pendingDeletions = new Map<string, Set<string>>();
+  private inFlightMedia = new Set<string>();
   private userSelectedChannel = new Set<string>();
   relay: RelayManager;
   pluginHost: PluginHost;
@@ -221,6 +224,8 @@ export class HornetStore {
       replyToMessageId: null,
       editingMessageId: null,
       pendingAttachments: [],
+      uploadingCount: 0,
+      fileDragging: false,
       mediaDataUrls: {},
       revealedExternalMedia: {},
       lightbox: null,
@@ -231,8 +236,8 @@ export class HornetStore {
       mediaCache: { bytes: 0, files: 0, maxBytes: 256 * 1024 * 1024 },
       appInfo: {
         name: "Hornet",
-        version: "0.1.2",
-        bezelVersion: "0.7.10",
+        version: "0.2.1",
+        bezelVersion: "0.7.12",
         clackVersion: "0.10.11",
         platform: "macos"
       },
@@ -553,6 +558,25 @@ export class HornetStore {
     // Bind native shell & agent events
     this.unsubs.push(
       nativeShell.onDeepLink(({ url }) => this.handleDeepLink(url)),
+      nativeShell.onDragEnter(() => {
+        if (!this.state.fileDragging) {
+          this.state.fileDragging = true;
+          this.emit();
+        }
+      }),
+      nativeShell.onDragLeave(() => {
+        if (this.state.fileDragging) {
+          this.state.fileDragging = false;
+          this.emit();
+        }
+      }),
+      nativeShell.onFileDrop(({ paths }) => {
+        this.state.fileDragging = false;
+        this.emit();
+        if (Array.isArray(paths) && paths.length > 0) {
+          void this.uploadDroppedPaths(paths);
+        }
+      }),
       nativeShell.onNotificationClick(({ communityId, channelId }) => {
         if (communityId) this.selectCommunity(communityId);
         if (channelId) this.selectChannel(channelId);
@@ -1421,7 +1445,16 @@ export class HornetStore {
     let tags: string[][] = [["h", channelId]];
 
     if (ch.isDm || ch.id.startsWith("dm-")) {
-      let wireContent = trimmed;
+      const dmPlaintext =
+        trimmed ||
+        attachments
+          .map((a) =>
+            a.mimeType.startsWith("image/")
+              ? `![${a.filename ?? "image"}](<${a.url}>)`
+              : `[${a.filename ?? "attachment"}](<${a.url}>)`
+          )
+          .join("\n");
+      let wireContent = dmPlaintext;
       const peer = ch.participants.find((p) => p !== myPk) ?? "";
       if (hasNativeBridge()) {
         if (!peer) {
@@ -1429,7 +1462,7 @@ export class HornetStore {
           return;
         }
         try {
-          const enc = await nativeIdentity.nip44Encrypt(trimmed, peer);
+          const enc = await nativeIdentity.nip44Encrypt(dmPlaintext, peer);
           if (!enc?.ciphertext) throw new Error("Empty ciphertext returned");
           wireContent = enc.ciphertext;
         } catch (err) {
@@ -1542,41 +1575,97 @@ export class HornetStore {
 
   async uploadFile(file: File | Blob, filename?: string): Promise<MediaAttachment | null> {
     const comm = this.getActiveCommunity();
-    if (!comm) return null;
+    if (!comm) {
+      throw new Error("No active workspace selected for upload");
+    }
     const name = filename || (file instanceof File ? file.name : `upload-${Date.now()}.bin`);
     const mimeType = file.type || "application/octet-stream";
 
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.onerror = () => reject(reader.error);
-      reader.readAsDataURL(file);
-    });
-    const base64 = dataUrl.includes(",") ? dataUrl.split(",")[1] : dataUrl;
+    this.state.uploadingCount += 1;
+    this.emit();
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error ?? new Error("Failed to read file"));
+        reader.readAsDataURL(file);
+      });
+      const base64 = dataUrl.includes(",") ? dataUrl.split(",")[1] : dataUrl;
 
-    if (hasNativeBridge()) {
-      const uploaded = await nativeMedia.upload(comm.httpUrl, name, mimeType, base64);
+      if (hasNativeBridge()) {
+        const uploaded = await nativeMedia.upload(comm.httpUrl, name, mimeType, base64);
+        const att: MediaAttachment = {
+          url: uploaded.url,
+          sha256: uploaded.sha256,
+          mimeType: uploaded.mimeType,
+          filename: uploaded.filename,
+          size: uploaded.size,
+          ...(uploaded.dim ? { dim: uploaded.dim } : {})
+        };
+        this.state.mediaDataUrls[uploaded.url] = dataUrl;
+        return att;
+      }
+
+      // Demo / offline preview mode
+      const url = dataUrl;
+      const att: MediaAttachment = {
+        url,
+        mimeType,
+        filename: name,
+        size: file.size
+      };
+      this.state.mediaDataUrls[url] = dataUrl;
+      return att;
+    } finally {
+      this.state.uploadingCount = Math.max(0, this.state.uploadingCount - 1);
+      this.emit();
+    }
+  }
+
+  async uploadFilePath(path: string): Promise<MediaAttachment | null> {
+    const comm = this.getActiveCommunity();
+    if (!comm || !hasNativeBridge()) return null;
+    this.state.uploadingCount += 1;
+    this.emit();
+    try {
+      const uploaded = await nativeMedia.uploadPath(comm.httpUrl, path);
       const att: MediaAttachment = {
         url: uploaded.url,
         sha256: uploaded.sha256,
         mimeType: uploaded.mimeType,
         filename: uploaded.filename,
-        size: uploaded.size
+        size: uploaded.size,
+        ...(uploaded.dim ? { dim: uploaded.dim } : {})
       };
-      this.state.mediaDataUrls[uploaded.url] = dataUrl;
+      if (uploaded.previewDataUrl) {
+        this.state.mediaDataUrls[uploaded.url] = uploaded.previewDataUrl;
+      }
       return att;
+    } finally {
+      this.state.uploadingCount = Math.max(0, this.state.uploadingCount - 1);
+      this.emit();
     }
+  }
 
-    // Demo / offline preview mode
-    const url = dataUrl;
-    const att: MediaAttachment = {
-      url,
-      mimeType,
-      filename: name,
-      size: file.size
-    };
-    this.state.mediaDataUrls[url] = dataUrl;
-    return att;
+  async uploadDroppedPaths(paths: string[]): Promise<void> {
+    if (!this.state.activeChannelId || !this.getActiveCommunity()) {
+      this.toast("Select a channel before dropping files to upload", "error");
+      return;
+    }
+    let added = false;
+    for (const p of paths) {
+      try {
+        const att = await this.uploadFilePath(p);
+        if (att) {
+          this.state.pendingAttachments = [...this.state.pendingAttachments, att];
+          added = true;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.toast(`Upload failed: ${msg}`, "error");
+      }
+    }
+    if (added) this.emit();
   }
 
   revealExternalMedia(url: string): void {
@@ -1596,6 +1685,10 @@ export class HornetStore {
     if (!isSameOriginAsRelay(att.url, comm.httpUrl)) {
       return att.url;
     }
+    if (this.inFlightMedia.has(att.url)) {
+      return att.url;
+    }
+    this.inFlightMedia.add(att.url);
     try {
       const fetched = await nativeMedia.fetch(comm.httpUrl, att.url, att.sha256);
       this.state.mediaDataUrls[att.url] = fetched.dataUrl;
@@ -1603,6 +1696,8 @@ export class HornetStore {
       return fetched.dataUrl;
     } catch {
       return att.url;
+    } finally {
+      this.inFlightMedia.delete(att.url);
     }
   }
 

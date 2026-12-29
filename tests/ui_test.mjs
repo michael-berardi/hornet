@@ -87,6 +87,7 @@ import {
   parseChatMessage,
   parseCommunityLink,
   parseDmChannel,
+  buildImetaTag,
   parseImetaTags,
   parseMembershipNotice,
   parseMessageEdit,
@@ -1701,4 +1702,163 @@ test("live buzz relay: NIP-42 AUTH wait ordering, kind 39000 UUID DMs, kind 4000
     lastMessageAt: 0
   });
   assert.equal(store.state.activeChannelId, parsedDm.id, "Manual user selection must be preserved");
+});
+
+
+/* ==================== 12. Media Uploads, imeta filename, & Blossom Auth Loading ==================== */
+
+test("protocol: imeta tags read and write filename for Buzz Desktop compatibility", () => {
+  const hash = "a".repeat(64);
+  const tag = buildImetaTag({
+    url: `https://relay.example.org/media/${hash}.png`,
+    mimeType: "image/png",
+    sha256: hash,
+    size: 12345,
+    filename: "diagram.png",
+    dim: "800x600"
+  });
+  assert.ok(tag.includes("filename diagram.png"), `Expected filename field in imeta: ${JSON.stringify(tag)}`);
+  assert.ok(tag.includes("alt diagram.png"), `Expected alt field in imeta: ${JSON.stringify(tag)}`);
+
+  const parsed = parseImetaTags([
+    [
+      "imeta",
+      `url https://relay.example.org/media/${hash}.png`,
+      "m image/png",
+      "size 458070",
+      `x ${hash}`,
+      "filename screenshot.png",
+      "dim 1448x968"
+    ]
+  ]);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].filename, "screenshot.png");
+  assert.equal(parsed[0].dim, "1448x968");
+  assert.equal(parsed[0].sha256, hash);
+});
+
+test("media: native mode renders Blossom loading placeholder instead of unauthenticated <img> and deduplicates fetches", async () => {
+  resetNativeBridgeForTest();
+  let fetchCalls = 0;
+  let resolveFetch;
+  const fetchPromise = new Promise((r) => {
+    resolveFetch = r;
+  });
+
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    bezel: {
+      invoke: async (cmd, payload) => {
+        if (cmd === "native.media" && payload.action === "fetch") {
+          fetchCalls += 1;
+          return fetchPromise;
+        }
+        return {};
+      },
+      on: () => () => {}
+    }
+  };
+
+  try {
+    const store = new HornetStore();
+    store.state.communities = [
+      {
+        id: "c1",
+        name: "Test",
+        relayUrl: "wss://relay.example.org",
+        httpUrl: "https://relay.example.org",
+        color: "#f59e0b",
+        unreadCount: 0
+      }
+    ];
+    const hash = "b".repeat(64);
+    const att = {
+      url: `https://relay.example.org/media/${hash}.png`,
+      mimeType: "image/png",
+      sha256: hash,
+      filename: "photo.png",
+      size: 1024
+    };
+
+    const html1 = renderAttachment(att, store, "c1");
+    assert.ok(!html1.includes("<img"), `Must not fire unauthenticated <img> before Blossom auth resolves: ${html1}`);
+    assert.ok(html1.includes("att-image-loading"), "Expected loading placeholder");
+
+    // Second render while in flight must NOT trigger a second native.media.fetch
+    renderAttachment(att, store, "c1");
+    assert.equal(fetchCalls, 1, "Concurrent ensureMediaLoaded calls must be deduplicated");
+
+    resolveFetch({
+      dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+      mimeType: "image/png",
+      size: 10,
+      cached: false
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    const html2 = renderAttachment(att, store, "c1");
+    assert.ok(html2.includes('src="data:image/png;base64,iVBORw0KGgo="'), `Expected authenticated data URL <img>: ${html2}`);
+  } finally {
+    resetNativeBridgeForTest();
+    globalThis.window = prevWindow;
+  }
+});
+
+test("media: native file drop uploads paths via native.media.uploadPath and surfaces errors via toast", async () => {
+  resetNativeBridgeForTest();
+  const uploadedPaths = [];
+  const hash = "c".repeat(64);
+
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    bezel: {
+      invoke: async (cmd, payload) => {
+        if (cmd === "native.media" && payload.action === "uploadPath") {
+          uploadedPaths.push(payload.path);
+          if (payload.path.endsWith("bad.png")) {
+            throw new Error("Upload failed (403): forbidden");
+          }
+          return {
+            url: `https://relay.example.org/media/${hash}.png`,
+            sha256: hash,
+            mimeType: "image/png",
+            filename: "good.png",
+            size: 512,
+            dim: "64x64",
+            previewDataUrl: "data:image/png;base64,AA=="
+          };
+        }
+        return {};
+      },
+      on: () => () => {}
+    }
+  };
+
+  try {
+    const store = new HornetStore();
+    store.state.communities = [
+      {
+        id: "c1",
+        name: "Test",
+        relayUrl: "wss://relay.example.org",
+        httpUrl: "https://relay.example.org",
+        color: "#f59e0b",
+        unreadCount: 0
+      }
+    ];
+    store.state.activeCommunityId = "c1";
+    store.state.activeChannelId = "ch-1";
+
+    await store.uploadDroppedPaths(["/tmp/good.png", "/tmp/bad.png"]);
+    assert.deepEqual(uploadedPaths, ["/tmp/good.png", "/tmp/bad.png"]);
+    assert.equal(store.state.pendingAttachments.length, 1);
+    assert.equal(store.state.pendingAttachments[0].filename, "good.png");
+    assert.equal(store.state.pendingAttachments[0].dim, "64x64");
+    assert.equal(store.state.mediaDataUrls[`https://relay.example.org/media/${hash}.png`], "data:image/png;base64,AA==");
+    assert.ok(store.state.toasts.some((t) => t.kind === "error" && t.message.includes("Upload failed (403)")));
+    assert.equal(store.state.uploadingCount, 0);
+  } finally {
+    resetNativeBridgeForTest();
+    globalThis.window = prevWindow;
+  }
 });

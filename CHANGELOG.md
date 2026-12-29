@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.1 — 2026-12-29
+
+### Fixed
+
+- **Native Drag-and-Drop Uploads (`bezel:drop` + `native.media.uploadPath`)**: Handle Bezel native Finder file-drop events directly and stream bytes from disk to Blossom `PUT /upload` (with `X-SHA-256` and local cache population) instead of relying on HTML5 `drop` events intercepted by `BezelDropView`.
+- **Resilient File Picker & Clipboard Image Paste**: Keep the file picker `<input type="file">` mounted outside `#app` so relay-triggered re-renders never cancel an open `NSOpenPanel` selection; support Finder-copied image files in `clipboardReadImage`; surface upload errors cleanly as toasts with an uploading indicator instead of swallowing failures.
+- **Authenticated Blossom Image Loading**: Render a loading placeholder instead of an unauthenticated `<img src>` while Blossom `t=get` media fetch is in flight in native mode, deduplicate concurrent fetches per URL, and read/write `filename` in `imeta` tags for full Buzz Desktop compatibility.
+- **Image-Only Direct Messages**: Encrypt a non-empty Buzz-compatible markdown payload when sending a DM containing attachments with no caption so NIP-44 v2 encryption never fails on empty plaintext.
+- **Version Metadata**: Derive the native `User-Agent` and `appInfo.version` from the bundle version (`0.2.1`).
+
 ## 0.2.0 — 2026-12-29
 
 ### Fixed & Improved

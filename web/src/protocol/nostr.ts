@@ -175,7 +175,12 @@ export function buildImetaTag(att: MediaAttachment): string[] {
   const tag = ["imeta", `url ${att.url}`, `m ${att.mimeType}`];
   if (isValidSha256Hex(att.sha256)) tag.push(`x ${att.sha256.toLowerCase()}`);
   if (att.size !== undefined) tag.push(`size ${att.size}`);
-  if (att.filename) tag.push(`alt ${att.filename}`);
+  if (att.filename) {
+    tag.push(`filename ${att.filename}`);
+    tag.push(`alt ${att.alt ?? att.filename}`);
+  } else if (att.alt) {
+    tag.push(`alt ${att.alt}`);
+  }
   if (att.dim) tag.push(`dim ${att.dim}`);
   if (att.duration !== undefined) tag.push(`duration ${att.duration.toFixed(1)}`);
   if (att.waveform && att.waveform.length > 0) {
@@ -447,7 +452,7 @@ export function parseImetaTags(tags: string[][]): MediaAttachment[] {
       mimeType: map.m ?? "application/octet-stream",
       sha256: validSha256,
       size: map.size ? Number(map.size) : undefined,
-      filename: map.alt ?? map.url.split("/").pop() ?? "attachment",
+      filename: map.filename ?? map.alt ?? map.url.split("/").pop() ?? "attachment",
       dim: map.dim,
       duration: map.duration ? Number(map.duration) : undefined,
       alt: map.alt,

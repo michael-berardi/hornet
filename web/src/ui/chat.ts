@@ -78,6 +78,17 @@ export function renderAttachment(att: MediaAttachment, store: HornetStore, commu
 
     if (!isInline && !cachedDataUrl && sameOrigin) {
       void store.ensureMediaLoaded(att, communityId);
+      if (hasNativeBridge()) {
+        return `
+          <div class="att-image-card att-image-pending" data-open-lightbox="${escapeHtml(att.url)}" data-att-name="${escapeHtml(att.filename ?? "image")}" data-att-mime="${escapeHtml(att.mimeType)}" data-att-size="${att.size ?? 0}" data-att-sha="${escapeHtml(att.sha256 ?? "")}">
+            <div class="att-image-loading">Loading ${escapeHtml(att.filename ?? "image")}…</div>
+            <div class="att-image-caption">
+              <span>${escapeHtml(att.filename ?? "image")}</span>
+              ${att.size ? `<span>${formatBytes(att.size)}</span>` : ""}
+            </div>
+          </div>
+        `;
+      }
     }
     return `
       <div class="att-image-card" data-open-lightbox="${escapeHtml(att.url)}" data-att-name="${escapeHtml(att.filename ?? "image")}" data-att-mime="${escapeHtml(att.mimeType)}" data-att-size="${att.size ?? 0}" data-att-sha="${escapeHtml(att.sha256 ?? "")}">
@@ -391,7 +402,7 @@ export function renderChatArea(store: HornetStore): string {
       : "";
 
   return `
-    <main class="chat-pane" data-drop-upload-zone>
+    <main class="chat-pane ${store.state.fileDragging ? "drag-file-over" : ""}" data-drop-upload-zone>
       <header class="chat-header ${settings.sidebarCollapsed ? "with-traffic-clearance" : ""}" data-bezel-drag-region data-titlebar-drag>
         <div class="chat-header-left">
           ${
@@ -467,6 +478,7 @@ export function renderChatArea(store: HornetStore): string {
               <button type="button" class="icon-btn" id="btn-attach-file" title="Attach file (Blossom)">${ICONS.paperclip}</button>
               <button type="button" class="icon-btn" id="btn-voice-record" title="Record voice note">${ICONS.mic}</button>
               <button type="button" class="icon-btn" id="btn-emoji-picker" title="Insert emoji">${ICONS.smile}</button>
+              ${store.state.uploadingCount > 0 ? `<span class="composer-upload-status">Uploading…</span>` : ""}
             </div>
             <button type="button" class="send-btn" id="btn-send-msg" title="Send message (Enter)">
               ${ICONS.send}
@@ -483,6 +495,42 @@ let activeDemoTimer: ReturnType<typeof setInterval> | null = null;
 let mediaRecorder: MediaRecorder | null = null;
 let recordedChunks: Blob[] = [];
 let recordStartTs = 0;
+let persistentFileInput: HTMLInputElement | null = null;
+let activeUploadStore: HornetStore | null = null;
+
+function ensurePersistentFileInput(): HTMLInputElement | null {
+  if (typeof document === "undefined" || !document.body) return null;
+  if (!persistentFileInput || !document.body.contains(persistentFileInput)) {
+    const el = document.createElement("input");
+    el.type = "file";
+    el.id = "hornet-persistent-file-input";
+    el.className = "hidden";
+    el.multiple = true;
+    el.addEventListener("change", async () => {
+      const st = activeUploadStore;
+      if (!st || !el.files || el.files.length === 0) return;
+      const files = Array.from(el.files);
+      el.value = "";
+      let added = false;
+      for (const file of files) {
+        try {
+          const att = await st.uploadFile(file);
+          if (att) {
+            st.state.pendingAttachments = [...st.state.pendingAttachments, att];
+            added = true;
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          st.toast(`Upload failed: ${msg}`, "error");
+        }
+      }
+      if (added) st.emit();
+    });
+    document.body.appendChild(el);
+    persistentFileInput = el;
+  }
+  return persistentFileInput;
+}
 
 export function attachChatInteractions(root: HTMLElement, store: HornetStore): void {
   const input = root.querySelector<HTMLTextAreaElement>("#composer-input");
@@ -650,10 +698,15 @@ export function attachChatInteractions(root: HTMLElement, store: HornetStore): v
             const file = item.getAsFile();
             if (file) {
               e.preventDefault();
-              const att = await store.uploadFile(file, `paste-${Date.now()}.png`);
-              if (att) {
-                store.state.pendingAttachments = [...store.state.pendingAttachments, att];
-                store.emit();
+              try {
+                const att = await store.uploadFile(file, file.name || `paste-${Date.now()}.png`);
+                if (att) {
+                  store.state.pendingAttachments = [...store.state.pendingAttachments, att];
+                  store.emit();
+                }
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                store.toast(`Upload failed: ${msg}`, "error");
               }
               return;
             }
@@ -663,14 +716,19 @@ export function attachChatInteractions(root: HTMLElement, store: HornetStore): v
       if (hasNativeBridge() && (!e.clipboardData || !e.clipboardData.getData("text"))) {
         const img = await nativeShell.clipboardReadImage().catch(() => null);
         if (img && img.base64) {
-          const binary = atob(img.base64);
-          const bytes = new Uint8Array(binary.length);
-          for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-          const blob = new Blob([bytes], { type: img.mimeType });
-          const att = await store.uploadFile(blob, img.filename);
-          if (att) {
-            store.state.pendingAttachments = [...store.state.pendingAttachments, att];
-            store.emit();
+          try {
+            const binary = atob(img.base64);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+            const blob = new Blob([bytes], { type: img.mimeType });
+            const att = await store.uploadFile(blob, img.filename);
+            if (att) {
+              store.state.pendingAttachments = [...store.state.pendingAttachments, att];
+              store.emit();
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            store.toast(`Upload failed: ${msg}`, "error");
           }
         }
       }
@@ -724,9 +782,13 @@ export function attachChatInteractions(root: HTMLElement, store: HornetStore): v
     });
   });
 
-  // File upload button & drag-drop onto chat pane
+  // File upload button (persistent input survives DOM re-renders while NSOpenPanel is open) & HTML5 drag-drop fallback
+  activeUploadStore = store;
+  const persistentInput = ensurePersistentFileInput();
   const fileInput = root.querySelector<HTMLInputElement>("#composer-file-input");
-  root.querySelector("#btn-attach-file")?.addEventListener("click", () => fileInput?.click());
+  root.querySelector("#btn-attach-file")?.addEventListener("click", () => {
+    (persistentInput ?? fileInput)?.click();
+  });
   fileInput?.addEventListener("change", async () => {
     if (!fileInput.files) return;
     for (const file of fileInput.files) {
@@ -734,7 +796,8 @@ export function attachChatInteractions(root: HTMLElement, store: HornetStore): v
         const att = await store.uploadFile(file);
         if (att) store.state.pendingAttachments = [...store.state.pendingAttachments, att];
       } catch (err) {
-        store.toast(`Upload failed: ${String(err)}`, "error");
+        const msg = err instanceof Error ? err.message : String(err);
+        store.toast(`Upload failed: ${msg}`, "error");
       }
     }
     fileInput.value = "";
@@ -755,11 +818,20 @@ export function attachChatInteractions(root: HTMLElement, store: HornetStore): v
       const files = e.dataTransfer?.files;
       if (!files || files.length === 0) return;
       e.preventDefault();
+      let added = false;
       for (const file of files) {
-        const att = await store.uploadFile(file).catch(() => null);
-        if (att) store.state.pendingAttachments = [...store.state.pendingAttachments, att];
+        try {
+          const att = await store.uploadFile(file);
+          if (att) {
+            store.state.pendingAttachments = [...store.state.pendingAttachments, att];
+            added = true;
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          store.toast(`Upload failed: ${msg}`, "error");
+        }
       }
-      store.emit();
+      if (added) store.emit();
     });
   }
 
