@@ -1,6 +1,6 @@
 # Hornet Native ↔ WebView IPC Contract
 
-All WebView calls use `window.bezel.invoke("native.<cmd>", payload)` (Bezel 0.7.9).
+All WebView calls use `window.bezel.invoke("native.<cmd>", payload)` (Bezel 0.7.12).
 All async push events from native to WebView use `window.bezel.on("<event>", handler)`.
 Zero `@tauri-apps` APIs or `tauri://` URLs are used anywhere.
 

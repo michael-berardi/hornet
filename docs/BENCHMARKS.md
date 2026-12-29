@@ -4,7 +4,7 @@ All measurements were recorded on **2026-12-29** on an **Apple M5 Max (Mac17,14,
 
 ## Stock Baselines
 
-- **Hornet `0.1.1`** — release bundle built via `./scripts/build-app.sh` (`bezel 0.7.9` + `clack 0.10.11`), signed with Apple Developer ID, default configuration, active workspace rendered (channels, starred items, direct messages, markdown, reactions, composer).
+- **Hornet `0.2.1`** — release bundle built via `./scripts/build-app.sh` (`bezel 0.7.12` + `clack 0.10.11`), signed with Apple Developer ID, default configuration, active workspace rendered (channels, starred items, direct messages, markdown, reactions, composer).
 - **Stock Buzz `1.0.21`** — unmodified upstream `/Applications/Buzz.app` (`xyz.block.buzz.desktop`, Tauri v2 + Rust), default configuration, stock installation.
 
 Nothing was stripped or tuned on either baseline. Raw machine-readable output is stored in [`docs/bench-results.json`](bench-results.json) and reproduced with:
@@ -15,14 +15,14 @@ Nothing was stripped or tuned on either baseline. Raw machine-readable output is
 
 ## Head-to-Head Results
 
-| Measurement | Hornet 0.1.1 (Bezel + Clack) | Stock Buzz 1.0.21 (Tauri v2 + Rust) | Difference |
+| Measurement | Hornet 0.2.1 (Bezel + Clack) | Stock Buzz 1.0.21 (Tauri v2 + Rust) | Difference |
 | --- | ---: | ---: | ---: |
-| App bundle on disk (`du -sk`) | **1.55 MB** (1,630,208 B) | 210.7 MB (220,917,760 B) | **135× smaller** |
-| Main native executable (`stat -f%z`) | **819 KB** (838,464 B) | 180.5 MB (189,215,312 B) | **226× smaller** |
+| App bundle on disk (`du -sk`) | **1.61 MB** (1,683,456 B) | 210.7 MB (220,917,760 B) | **131× smaller** |
+| Main native executable (`stat -f%z`) | **869 KB** (890,144 B) | 180.5 MB (189,215,312 B) | **213× smaller** |
 | Bundled sidecar binaries | **0 B** | 30.1 MB (31,555,584 B) | **Eliminated** |
-| Native host process memory (`footprint`) | **24.0 MB** | 47.0 MB (observed running session) | **2.0× less RAM** |
-| Hornet active workspace total (`footprint`, host + WebContent) | **70.0 MB** (24 MB + 46 MB) | — | Zero `tauri.localhost` |
-| Hornet cold startup to interactive UI (median of 5 runs) | **267.8 ms** (255.9–369.6 ms) | — | Sub-300 ms |
+| Native host process memory (`footprint`) | **28.0 MB** | 50.0 MB (observed running session) | **1.8× less RAM** |
+| Hornet active workspace total (`footprint`, host + WebContent) | **57.0 MB** (28 MB + 29 MB) | — | Zero `tauri.localhost` |
+| Hornet cold startup to interactive UI (median of 5 runs) | **354.8 ms** (323.1–406.7 ms) | — | Sub-400 ms |
 
 ## Native Cryptography Microbenchmark
 
