@@ -236,9 +236,9 @@ export class HornetStore {
       mediaCache: { bytes: 0, files: 0, maxBytes: 256 * 1024 * 1024 },
       appInfo: {
         name: "Hornet",
-        version: "0.2.1",
+        version: "0.2.2",
         bezelVersion: "0.7.12",
-        clackVersion: "0.10.11",
+        clackVersion: "0.10.12",
         platform: "macos"
       },
       updateInfo: null,
