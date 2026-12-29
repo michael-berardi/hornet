@@ -103,7 +103,7 @@ cat <<JSON > "$OUT_JSON"
   "os": "macOS $MACOS_VER (Apple Silicon)",
   "hornet": {
     "version": "$HORNET_VERSION",
-    "stack": "Bezel 0.7.12 + Clack 0.10.11",
+    "stack": "Bezel $(bezel --version 2>/dev/null | awk '{print $2}' || echo 0.7.12) + Clack $(clack --version | awk '{print $2}')",
     "origin": "bezel://hornet",
     "bundleBytes": $HORNET_BUNDLE_BYTES,
     "binaryBytes": $HORNET_BIN_BYTES,
