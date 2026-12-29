@@ -2,6 +2,7 @@ import { hasNativeBridge, nativeIdentity, nativeRelay } from "./ipc.ts";
 import {
   buildAppDataEvent,
   buildAuthEvent,
+  KIND_AGENT_MESSAGE,
   KIND_APP_DATA,
   KIND_CHANNEL_MEMBERS,
   KIND_CHANNEL_METADATA,
@@ -13,6 +14,7 @@ import {
   KIND_MESSAGE_EDIT,
   KIND_PROFILE,
   KIND_REACTION,
+  looksLikeNip44Ciphertext,
   nowSec,
   parseChannelMembers,
   parseChannelMetadata,
@@ -101,6 +103,7 @@ export interface RelayDeps {
   closeRaw?: (communityId: string) => Promise<{ ok: boolean }>;
   nip11?: (relayUrl: string) => Promise<Nip11Info>;
   publishTimeoutMs?: number;
+  authWaitMs?: number;
 }
 
 interface PendingPublish {
@@ -134,6 +137,9 @@ export class RelayManager {
   private joinedChannels = new Map<string, Set<string>>();
 
   // NIP-42 AUTH & OK tracking
+  private nip11Info = new Map<string, Nip11Info>();
+  private awaitingInitialAuth = new Set<string>();
+  private openAuthTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private authPending = new Set<string>();
   private authEventToCommunity = new Map<string, string>();
   private needsResubAfterAuth = new Set<string>();
@@ -224,18 +230,61 @@ export class RelayManager {
     this.subscribedChannels.get(communityId)?.delete(channelId);
   }
 
+  setNip11Info(communityId: string, info: Nip11Info): void {
+    this.nip11Info.set(communityId, info);
+  }
+
+  private clearOpenAuthTimer(communityId: string): void {
+    const t = this.openAuthTimers.get(communityId);
+    if (t) {
+      clearTimeout(t);
+      this.openAuthTimers.delete(communityId);
+    }
+    this.awaitingInitialAuth.delete(communityId);
+  }
+
+  private finishOpenAndSubscribe(communityId: string): void {
+    this.callbacks.onStatus(communityId, "connected");
+    this.sendInitialSubscriptions(communityId);
+    this.resubscribeAllJoinedChannels(communityId);
+    this.flushQueue(communityId);
+  }
+
   handleOpen(communityId: string): void {
     this.reconnectAttempts.set(communityId, 0);
     // Fresh WebSocket has zero server-side subscriptions: clear tracked state and re-subscribe all
     this.subscribedChannels.delete(communityId);
     this.authPending.delete(communityId);
     this.needsResubAfterAuth.delete(communityId);
-    this.callbacks.onStatus(communityId, "connected");
-    this.sendInitialSubscriptions(communityId);
-    this.resubscribeAllJoinedChannels(communityId);
+    this.clearOpenAuthTimer(communityId);
+
+    const authRequired = Boolean(this.nip11Info.get(communityId)?.limitation?.auth_required);
+    const waitMs =
+      this.deps.authWaitMs !== undefined
+        ? this.deps.authWaitMs
+        : authRequired || !this.deps.sendRaw
+          ? 800
+          : 0;
+
+    if (waitMs > 0) {
+      this.awaitingInitialAuth.add(communityId);
+      this.callbacks.onStatus(communityId, "connecting");
+      const timer = setTimeout(() => {
+        this.openAuthTimers.delete(communityId);
+        if (!this.awaitingInitialAuth.has(communityId)) return;
+        this.awaitingInitialAuth.delete(communityId);
+        if (this.authPending.has(communityId)) return;
+        this.finishOpenAndSubscribe(communityId);
+      }, waitMs);
+      this.openAuthTimers.set(communityId, timer);
+      return;
+    }
+
+    this.finishOpenAndSubscribe(communityId);
   }
 
   handleClose(communityId: string, reason = ""): void {
+    this.clearOpenAuthTimer(communityId);
     this.subscribedChannels.delete(communityId);
     this.authPending.delete(communityId);
     this.rejectCommunityPublishes(communityId, reason || "Relay connection closed");
@@ -244,6 +293,7 @@ export class RelayManager {
   }
 
   handleError(communityId: string, error: string): void {
+    this.clearOpenAuthTimer(communityId);
     this.subscribedChannels.delete(communityId);
     this.authPending.delete(communityId);
     this.rejectCommunityPublishes(communityId, error || "Relay error");
@@ -275,6 +325,7 @@ export class RelayManager {
         ? this.deps.nip11(community.relayUrl)
         : nativeRelay.nip11(community.relayUrl));
       if (info && typeof info === "object") {
+        this.nip11Info.set(community.id, info);
         this.callbacks.onNip11(community.id, info);
       }
     } catch {
@@ -293,8 +344,33 @@ export class RelayManager {
     }
   }
 
+  async reconnect(community: Community): Promise<void> {
+    this.clearOpenAuthTimer(community.id);
+    const timer = this.reconnectTimers.get(community.id);
+    if (timer) {
+      clearTimeout(timer);
+      this.reconnectTimers.delete(community.id);
+    }
+    this.reconnectAttempts.set(community.id, 0);
+    this.subscribedChannels.delete(community.id);
+    this.authPending.delete(community.id);
+    this.needsResubAfterAuth.delete(community.id);
+    if (this.bridgeAvailable()) {
+      try {
+        await (this.deps.closeRaw
+          ? this.deps.closeRaw(community.id)
+          : nativeRelay.close(community.id));
+      } catch {
+        // ignore
+      }
+    }
+    await this.connect(community);
+  }
+
   async disconnect(communityId: string): Promise<void> {
+    this.clearOpenAuthTimer(communityId);
     this.communities.delete(communityId);
+    this.nip11Info.delete(communityId);
     this.subscribedChannels.delete(communityId);
     this.joinedChannels.delete(communityId);
     this.rejectCommunityPublishes(communityId, "Disconnected from relay");
@@ -315,6 +391,9 @@ export class RelayManager {
   }
 
   destroy(): void {
+    for (const timer of this.openAuthTimers.values()) clearTimeout(timer);
+    this.openAuthTimers.clear();
+    this.awaitingInitialAuth.clear();
     for (const timer of this.reconnectTimers.values()) clearTimeout(timer);
     this.reconnectTimers.clear();
     for (const pending of this.pendingPublishes.values()) {
@@ -343,7 +422,7 @@ export class RelayManager {
 
   private enqueueOrSend(communityId: string, frame: QueuedFrame): void {
     if (!this.bridgeAvailable()) return;
-    if (this.authPending.has(communityId)) {
+    if (this.authPending.has(communityId) || this.awaitingInitialAuth.has(communityId)) {
       const q = this.outboundQueues.get(communityId) ?? [];
       q.push(frame);
       this.outboundQueues.set(communityId, q);
@@ -435,6 +514,7 @@ export class RelayManager {
     if (!channelId) return;
     this.registerJoinedChannel(communityId, channelId);
     if (!this.bridgeAvailable()) return;
+    if (this.awaitingInitialAuth.has(communityId)) return;
     let set = this.subscribedChannels.get(communityId);
     if (!set) {
       set = new Set();
@@ -444,7 +524,7 @@ export class RelayManager {
     set.add(channelId);
     this.sendReq(communityId, `ch:${channelId}`, [
       {
-        kinds: [KIND_CHAT_MESSAGE, KIND_MESSAGE_EDIT, KIND_REACTION, KIND_DELETION],
+        kinds: [KIND_CHAT_MESSAGE, KIND_AGENT_MESSAGE, KIND_MESSAGE_EDIT, KIND_REACTION, KIND_DELETION],
         "#h": [channelId],
         limit: 150
       }
@@ -590,6 +670,10 @@ export class RelayManager {
     const community = this.communities.get(communityId);
     if (!community || !this.bridgeAvailable()) return;
 
+    if (this.awaitingInitialAuth.has(communityId)) {
+      this.clearOpenAuthTimer(communityId);
+      this.needsResubAfterAuth.add(communityId);
+    }
     this.authPending.add(communityId);
     try {
       const unsigned = buildAuthEvent(community.relayUrl, challenge);
@@ -697,21 +781,24 @@ export class RelayManager {
         }
         break;
       }
-      case KIND_CHAT_MESSAGE: {
+      case KIND_CHAT_MESSAGE:
+      case KIND_AGENT_MESSAGE: {
         const channelId = event.tags.find((t) => t[0] === "h")?.[1] ?? event.tags.find((t) => t[0] === "d")?.[1];
         const isDm = Boolean(channelId && this.callbacks.isDmChannel?.(communityId, channelId));
         let content = event.content;
-        if (isDm && this.bridgeAvailable() && content) {
+        if (isDm && this.bridgeAvailable() && content && looksLikeNip44Ciphertext(content)) {
           const peer =
-            event.pubkey === this.myPubkey
-              ? event.tags.find((t) => t[0] === "p" && t[1] !== this.myPubkey)?.[1] ?? ""
+            event.pubkey.toLowerCase() === this.myPubkey
+              ? event.tags.find((t) => t[0] === "p" && t[1] && t[1].toLowerCase() !== this.myPubkey)?.[1] ?? ""
               : event.pubkey;
           if (peer) {
             try {
               const dec = await this.decrypt(content, peer);
-              content = dec.plaintext;
+              if (typeof dec?.plaintext === "string") {
+                content = dec.plaintext;
+              }
             } catch {
-              content = "[Encrypted message could not be decrypted]";
+              content = event.content;
             }
           }
         }
@@ -723,17 +810,19 @@ export class RelayManager {
         const channelId = event.tags.find((t) => t[0] === "h")?.[1] ?? "";
         const isDm = Boolean(channelId && this.callbacks.isDmChannel?.(communityId, channelId));
         let content = event.content;
-        if (isDm && this.bridgeAvailable() && content) {
+        if (isDm && this.bridgeAvailable() && content && looksLikeNip44Ciphertext(content)) {
           const peer =
-            event.pubkey === this.myPubkey
-              ? event.tags.find((t) => t[0] === "p" && t[1] !== this.myPubkey)?.[1] ?? ""
+            event.pubkey.toLowerCase() === this.myPubkey
+              ? event.tags.find((t) => t[0] === "p" && t[1] && t[1].toLowerCase() !== this.myPubkey)?.[1] ?? ""
               : event.pubkey;
           if (peer) {
             try {
               const dec = await this.decrypt(content, peer);
-              content = dec.plaintext;
+              if (typeof dec?.plaintext === "string") {
+                content = dec.plaintext;
+              }
             } catch {
-              return;
+              content = event.content;
             }
           }
         }

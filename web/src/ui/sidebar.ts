@@ -1,63 +1,124 @@
 import { escapeHtml } from "../protocol/markdown.ts";
 import { isSameOriginAsRelay } from "../protocol/nostr.ts";
 import { avatarColor, HornetStore, initialsOf } from "../store.ts";
-import type { Channel } from "../types.ts";
+import type { Channel, Community, RelayStatus } from "../types.ts";
 import { ICONS } from "./icons.ts";
 
-export function renderCommunityRail(store: HornetStore): string {
-  const { communities, activeCommunityId, relayStatus } = store.state;
+function renderCommunityBadge(comm: Community, sizeClass = "workspace-badge"): string {
+  const color = avatarColor(comm.id);
+  const initials = initialsOf(comm.name);
+  const safeIcon =
+    comm.icon &&
+    (comm.icon.startsWith("data:") ||
+      comm.icon.startsWith("blob:") ||
+      isSameOriginAsRelay(comm.icon, comm.httpUrl));
+  return `<span class="${sizeClass}" style="background:${color}">${
+    safeIcon ? `<img src="${escapeHtml(comm.icon!)}" alt="" />` : escapeHtml(initials)
+  }</span>`;
+}
 
-  const tiles = communities
+function statusMeta(status: RelayStatus, error?: string): { label: string; title: string } {
+  switch (status) {
+    case "connected":
+      return { label: "Connected", title: "Connected to relay" };
+    case "connecting":
+      return { label: "Connecting…", title: "Connecting to relay" };
+    case "error":
+      return { label: "Connection error", title: error || "Relay connection error" };
+    default:
+      return { label: "Disconnected", title: error || "Disconnected from relay" };
+  }
+}
+
+function renderWorkspacePopover(store: HornetStore): string {
+  const { communities, activeCommunityId, relayStatus } = store.state;
+  const rows = communities
     .map((comm) => {
       const active = comm.id === activeCommunityId;
       const status = relayStatus[comm.id] ?? "disconnected";
       const unread = store.getCommunityUnread(comm.id);
-      const color = avatarColor(comm.id);
-      const initials = initialsOf(comm.name);
+      const host = comm.relayUrl.replace(/^wss?:\/\//, "");
       const badge =
         unread.mentionCount > 0
-          ? `<span class="rail-badge mention">${unread.mentionCount > 99 ? "99+" : unread.mentionCount}</span>`
+          ? `<span class="row-badge mention">${unread.mentionCount > 99 ? "99+" : unread.mentionCount}</span>`
           : unread.unreadCount > 0
-            ? `<span class="rail-badge dot"></span>`
+            ? `<span class="row-badge unread">${unread.unreadCount > 99 ? "99+" : unread.unreadCount}</span>`
             : "";
 
       return `
         <button
           type="button"
-          class="rail-tile ${active ? "active" : ""}"
+          class="workspace-menu-item ${active ? "active" : ""}"
           data-select-community="${escapeHtml(comm.id)}"
-          title="${escapeHtml(comm.name)} (${escapeHtml(status)})"
-          aria-label="${escapeHtml(comm.name)}"
+          role="menuitem"
         >
-          <span class="rail-pill"></span>
-          <span class="rail-avatar" style="background:${color}">
-            ${comm.icon && (comm.icon.startsWith("data:") || comm.icon.startsWith("blob:") || isSameOriginAsRelay(comm.icon, comm.httpUrl)) ? `<img src="${escapeHtml(comm.icon)}" alt="" />` : escapeHtml(initials)}
+          ${renderCommunityBadge(comm, "workspace-menu-badge")}
+          <span class="workspace-menu-info">
+            <span class="workspace-menu-name">${escapeHtml(comm.name)}</span>
+            <span class="workspace-menu-host">
+              <span class="ws-status-dot ${status}"></span>
+              ${escapeHtml(host)}
+            </span>
           </span>
-          <span class="rail-status ${status}"></span>
           ${badge}
+          ${active ? `<span class="workspace-menu-check">${ICONS.check}</span>` : ""}
         </button>
       `;
     })
     .join("");
 
   return `
-    <nav class="community-rail" aria-label="Communities">
-      <div class="rail-traffic-spacer" data-titlebar-drag></div>
-      <div class="rail-list">
-        ${tiles}
-        <button type="button" class="rail-tile rail-add" data-open-modal="add-community" title="Add Community" aria-label="Add Community">
-          <span class="rail-avatar add">${ICONS.plus}</span>
-        </button>
+    <div class="workspace-popover" role="menu" aria-label="Switch Workspace">
+      <div class="workspace-popover-label">Workspaces</div>
+      <div class="workspace-popover-list">
+        ${rows}
       </div>
-      <div class="rail-bottom">
-        <button type="button" class="rail-icon-btn" data-open-settings="agents" title="Local CLI Agents" aria-label="Local CLI Agents">
+      <div class="workspace-popover-sep"></div>
+      ${
+        activeCommunityId
+          ? `
+            <button type="button" class="workspace-menu-action" data-reconnect-community="${escapeHtml(activeCommunityId)}" role="menuitem">
+              <span class="ico">${ICONS.refresh}</span>
+              <span>Reconnect workspace</span>
+            </button>
+          `
+          : ""
+      }
+      <button type="button" class="workspace-menu-action" data-open-modal="add-community" role="menuitem">
+        <span class="ico">${ICONS.plus}</span>
+        <span>Add Community…</span>
+      </button>
+    </div>
+  `;
+}
+
+function renderSidebarFooter(store: HornetStore): string {
+  const { identity } = store.state;
+  const myProfile = identity
+    ? (store.state.profiles[identity.pubkey] ?? store.state.profiles[identity.pubkey.toLowerCase()])
+    : null;
+  const myName = identity ? store.getDisplayName(identity.pubkey) : "Guest";
+
+  return `
+    <div class="sidebar-footer">
+      <button type="button" class="profile-chip" data-open-settings="identity" title="Profile & Identity">
+        <span class="profile-avatar" style="background:${avatarColor(identity?.pubkey ?? "me")}">
+          ${escapeHtml(initialsOf(myName))}
+        </span>
+        <span class="profile-meta">
+          <span class="profile-name">${escapeHtml(myName)}</span>
+          <span class="profile-sub">${escapeHtml(myProfile?.nip05 || myProfile?.title || (identity ? `${identity.npub.slice(0, 14)}…` : "Not signed in"))}</span>
+        </span>
+      </button>
+      <div class="sidebar-footer-actions">
+        <button type="button" class="icon-btn" data-open-settings="agents" title="Local CLI Agents" aria-label="Local CLI Agents">
           ${ICONS.terminal}
         </button>
-        <button type="button" class="rail-icon-btn" data-open-settings="identity" title="Settings (Cmd+,)" aria-label="Settings">
+        <button type="button" class="icon-btn" data-open-settings="identity" title="Settings (Cmd+,)" aria-label="Settings">
           ${ICONS.settings}
         </button>
       </div>
-    </nav>
+    </div>
   `;
 }
 
@@ -73,11 +134,14 @@ function renderChannelRow(
 
   let leading: string = channel.isPrivate ? ICONS.lock : ICONS.hash;
   if (channel.isDm) {
-    const myPk = store.state.identity?.pubkey;
-    const peerPk = channel.participants.find((p) => p !== myPk) ?? channel.id;
-    const profile = store.state.profiles[peerPk];
+    const myPk = store.state.identity?.pubkey?.toLowerCase();
+    const peerPk = channel.participants.find((p) => p.toLowerCase() !== myPk) ?? channel.id;
+    const profile = store.state.profiles[peerPk] ?? store.state.profiles[peerPk.toLowerCase()];
     const color = avatarColor(peerPk);
-    const botBadge = profile?.bot || profile?.agent_type ? `<span class="mini-bot-dot" title="Agent"></span>` : "";
+    const botBadge =
+      profile?.bot || profile?.agent_type
+        ? `<span class="mini-bot-dot" title="Agent"></span>`
+        : "";
     leading = `<span class="dm-mini-avatar" style="background:${color}">${escapeHtml(initialsOf(label))}${botBadge}</span>`;
   }
 
@@ -106,32 +170,49 @@ function renderChannelRow(
 }
 
 export function renderSidebar(store: HornetStore): string {
-  const { settings, activeCommunityId, relayStatus, identity } = store.state;
+  const { settings, activeCommunityId, relayStatus, relayErrors, workspaceMenuOpen } = store.state;
   if (settings.sidebarCollapsed) return "";
 
   const comm = store.getActiveCommunity();
-  const width = Math.max(190, Math.min(420, settings.sidebarWidth));
+  const width = Math.max(210, Math.min(380, settings.sidebarWidth));
+
+  const trafficStrip = `
+    <div class="sidebar-traffic-strip" data-bezel-drag-region data-titlebar-drag>
+      <div class="sidebar-traffic-spacer" aria-hidden="true"></div>
+      <button type="button" class="icon-btn sidebar-collapse-btn" data-toggle-sidebar title="Collapse Sidebar (Cmd+\\)" aria-label="Collapse Sidebar">
+        ${ICONS.sidebar}
+      </button>
+    </div>
+  `;
 
   if (!comm || !activeCommunityId) {
     return `
-      <aside class="sidebar" style="width:${width}px">
-        <div class="sidebar-header" data-titlebar-drag>
-          <span class="sidebar-comm-name">Hornet</span>
+      <aside class="sidebar" style="width:${width}px" aria-label="Workspace & Channels">
+        ${trafficStrip}
+        <div class="sidebar-workspace-bar">
+          <div class="workspace-static">
+            <span class="workspace-badge brand">${ICONS.hornet}</span>
+            <span class="sidebar-comm-name">Hornet</span>
+          </div>
+          <button type="button" class="icon-btn tiny" data-open-modal="add-community" title="Add Community" aria-label="Add Community">
+            ${ICONS.plus}
+          </button>
         </div>
         <div class="sidebar-empty">
-          <p>No community connected yet.</p>
-          <button type="button" class="btn primary" data-open-modal="add-community">Add Community</button>
+          <p>No workspace connected yet.</p>
+          <button type="button" class="btn primary sm" data-open-modal="add-community">Add Community</button>
         </div>
+        ${renderSidebarFooter(store)}
         <div class="sidebar-resizer" data-sidebar-resizer></div>
       </aside>
     `;
   }
 
   const status = relayStatus[activeCommunityId] ?? "disconnected";
+  const errMsg = relayErrors[activeCommunityId];
+  const meta = statusMeta(status, errMsg);
+  const showRetry = status === "disconnected" || status === "error";
   const sections = store.getOrderedSections(activeCommunityId);
-  const sortState = store.state.sidebarSort[activeCommunityId];
-  const myProfile = identity ? store.state.profiles[identity.pubkey] : null;
-  const myName = identity ? store.getDisplayName(identity.pubkey) : "Guest";
 
   const starredHtml =
     sections.starred.length > 0
@@ -180,20 +261,39 @@ export function renderSidebar(store: HornetStore): string {
     </div>
   `;
 
-  const syncTag = sortState?.pluginId
-    ? `<span class="sort-sync-hint" title="Synced kind 30078 register: ${escapeHtml(sortState.pluginId)}">Order · ${escapeHtml(sortState.pluginId.split(".").pop() ?? "sync")}</span>`
-    : "";
-
   return `
-    <aside class="sidebar" style="width:${width}px" aria-label="Channels">
-      <div class="sidebar-header" data-titlebar-drag>
-        <div class="sidebar-comm-title">
-          <span class="sidebar-comm-name">${escapeHtml(comm.name)}</span>
-          <span class="status-pill ${status}">${escapeHtml(status)}</span>
-        </div>
-        <button type="button" class="icon-btn" data-toggle-sidebar title="Collapse Sidebar (Cmd+\\)" aria-label="Collapse Sidebar">
-          ${ICONS.sidebar}
+    <aside class="sidebar" style="width:${width}px" aria-label="Workspace & Channels">
+      ${trafficStrip}
+
+      <div class="sidebar-workspace-bar ${workspaceMenuOpen ? "menu-open" : ""}">
+        <button
+          type="button"
+          class="workspace-trigger"
+          data-toggle-workspace-menu
+          aria-haspopup="menu"
+          aria-expanded="${workspaceMenuOpen ? "true" : "false"}"
+          title="${escapeHtml(comm.name)} (${escapeHtml(meta.title)})"
+        >
+          ${renderCommunityBadge(comm)}
+          <span class="workspace-meta">
+            <span class="workspace-name-row">
+              <span class="sidebar-comm-name">${escapeHtml(comm.name)}</span>
+              <span class="ws-status-dot ${status}" title="${escapeHtml(meta.title)}"></span>
+            </span>
+            ${
+              status !== "connected"
+                ? `<span class="ws-status-sub ${status}">${escapeHtml(meta.label)}</span>`
+                : ""
+            }
+          </span>
+          <span class="workspace-chevron" aria-hidden="true">${ICONS.chevron}</span>
         </button>
+        ${
+          showRetry
+            ? `<button type="button" class="ws-retry-btn" data-reconnect-community="${escapeHtml(comm.id)}" title="${escapeHtml(errMsg || "Reconnect to relay")}" aria-label="Reconnect workspace">${ICONS.refresh}</button>`
+            : ""
+        }
+        ${workspaceMenuOpen ? renderWorkspacePopover(store) : ""}
       </div>
 
       <div class="sidebar-search-wrap">
@@ -210,30 +310,15 @@ export function renderSidebar(store: HornetStore): string {
         ${dmsHtml}
       </div>
 
-      <div class="sidebar-footer">
-        <button type="button" class="profile-chip" data-open-settings="identity">
-          <span class="profile-avatar" style="background:${avatarColor(identity?.pubkey ?? "me")}">
-            ${escapeHtml(initialsOf(myName))}
-          </span>
-          <span class="profile-meta">
-            <span class="profile-name">${escapeHtml(myName)}</span>
-            <span class="profile-sub">${escapeHtml(myProfile?.nip05 || myProfile?.title || (store.state.demoMode ? "Preview Mode" : "Online"))}</span>
-          </span>
-        </button>
-        ${syncTag}
-      </div>
+      ${renderSidebarFooter(store)}
 
-      <div class="sidebar-resizer" data-sidebar-resizer title="Resize sidebar"></div>
+      <div class="sidebar-resizer" data-sidebar-resizer></div>
     </aside>
   `;
 }
 
-/**
- * Smooth pointer-based drag-and-drop row reordering & sidebar resize handler.
- * Works natively in WKWebView/Bezel without HTML5 DnD ghost glitches.
- */
 export function attachSidebarInteractions(root: HTMLElement, store: HornetStore): void {
-  // 1. Sidebar width resizer
+  // 1. Sidebar width resizer (clamped 210..380)
   const resizer = root.querySelector<HTMLElement>("[data-sidebar-resizer]");
   if (resizer) {
     resizer.addEventListener("pointerdown", (e) => {
@@ -244,7 +329,7 @@ export function attachSidebarInteractions(root: HTMLElement, store: HornetStore)
       const sidebarEl = root.querySelector<HTMLElement>(".sidebar");
 
       const onMove = (ev: PointerEvent) => {
-        const nextWidth = Math.max(190, Math.min(420, startWidth + (ev.clientX - startX)));
+        const nextWidth = Math.max(210, Math.min(380, startWidth + (ev.clientX - startX)));
         if (sidebarEl) sidebarEl.style.width = `${nextWidth}px`;
         store.state.settings.sidebarWidth = nextWidth;
       };
@@ -258,7 +343,7 @@ export function attachSidebarInteractions(root: HTMLElement, store: HornetStore)
     });
   }
 
-  // 2. Smooth pointer drag-and-drop for sidebar channel rows
+  // 2. Reliable row selection (click + keyboard Enter/Space) + pointer drag-to-reorder
   let dragState: {
     row: HTMLElement;
     channelId: string;
@@ -270,6 +355,7 @@ export function attachSidebarInteractions(root: HTMLElement, store: HornetStore)
     dropTargetId: string | null;
     dropPosition: "before" | "after";
   } | null = null;
+  let suppressNextClickId: string | null = null;
 
   const clearIndicators = () => {
     root.querySelectorAll(".sidebar-row.drop-before, .sidebar-row.drop-after").forEach((el) => {
@@ -278,6 +364,25 @@ export function attachSidebarInteractions(root: HTMLElement, store: HornetStore)
   };
 
   root.querySelectorAll<HTMLElement>("[data-channel-row]").forEach((row) => {
+    row.addEventListener("click", () => {
+      const channelId = row.dataset.channelRow;
+      if (!channelId) return;
+      if (suppressNextClickId === channelId) {
+        suppressNextClickId = null;
+        return;
+      }
+      store.selectChannel(channelId);
+    });
+
+    row.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        const channelId = row.dataset.channelRow;
+        if (!channelId) return;
+        e.preventDefault();
+        store.selectChannel(channelId);
+      }
+    });
+
     row.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       const channelId = row.dataset.channelRow;
@@ -353,9 +458,23 @@ export function attachSidebarInteractions(root: HTMLElement, store: HornetStore)
         }
       };
 
-      const onUp = () => {
+      const cleanup = () => {
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+      };
+
+      const onCancel = () => {
+        cleanup();
+        if (!dragState) return;
+        dragState.row.classList.remove("is-dragging");
+        dragState.ghost?.remove();
+        clearIndicators();
+        dragState = null;
+      };
+
+      const onUp = () => {
+        cleanup();
         if (!dragState) return;
         const finished = dragState;
         dragState = null;
@@ -363,6 +482,11 @@ export function attachSidebarInteractions(root: HTMLElement, store: HornetStore)
         finished.row.classList.remove("is-dragging");
         finished.ghost?.remove();
         clearIndicators();
+
+        suppressNextClickId = finished.channelId;
+        setTimeout(() => {
+          if (suppressNextClickId === finished.channelId) suppressNextClickId = null;
+        }, 0);
 
         if (finished.active) {
           if (finished.dropTargetId && finished.dropTargetId !== finished.channelId) {
@@ -380,6 +504,7 @@ export function attachSidebarInteractions(root: HTMLElement, store: HornetStore)
 
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
     });
   });
 }

@@ -6,7 +6,7 @@ import type { AccentName, AppSettings, DensityMode, ThemeMode } from "./types.ts
 import { attachChatInteractions, renderChatArea } from "./ui/chat.ts";
 import { attachDrawerInteractions, renderDrawer } from "./ui/drawers.ts";
 import { attachModalInteractions, renderModal } from "./ui/modals.ts";
-import { attachSidebarInteractions, renderCommunityRail, renderSidebar } from "./ui/sidebar.ts";
+import { attachSidebarInteractions, renderSidebar } from "./ui/sidebar.ts";
 
 const store = new HornetStore();
 const appRoot = document.getElementById("app")!;
@@ -38,7 +38,6 @@ function render(): void {
 
   appRoot.innerHTML = `
     <div class="hornet-shell">
-      ${renderCommunityRail(store)}
       ${renderSidebar(store)}
       ${renderChatArea(store)}
       ${renderDrawer(store)}
@@ -93,15 +92,31 @@ appRoot.addEventListener("click", async (e) => {
     return;
   }
 
-  const btn = target.closest<HTMLElement>("[data-select-community],[data-open-modal],[data-open-settings],[data-close-modal],[data-close-drawer],[data-toggle-sidebar],[data-toggle-star],[data-toggle-details],[data-open-thread],[data-react-msg],[data-edit-msg],[data-delete-msg],[data-cancel-banner],[data-remove-pending],[data-composer-mode],[data-open-lightbox],[data-reveal-external-media],[data-download-att],[data-jump-channel],[data-copy-code],[data-copy-text],[data-enable-demo],[data-leave-channel],[data-mark-unread],[data-remove-member],[data-start-dm-pk],[data-switch-kind],[data-jump-search-ch],[data-settings-tab],[data-set-theme],[data-set-accent],[data-set-density],[data-remove-plugin],[data-spawn-harness],[data-select-pty],[data-kill-pty],[data-open-external]");
+  // Close workspace switcher popover on outside click
+  if (store.state.workspaceMenuOpen && !target.closest(".sidebar-workspace-bar")) {
+    store.state.workspaceMenuOpen = false;
+    store.emit();
+  }
+
+  const btn = target.closest<HTMLElement>("[data-toggle-workspace-menu],[data-reconnect-community],[data-select-community],[data-open-modal],[data-open-settings],[data-close-modal],[data-close-drawer],[data-toggle-sidebar],[data-toggle-star],[data-toggle-details],[data-open-thread],[data-react-msg],[data-edit-msg],[data-delete-msg],[data-cancel-banner],[data-remove-pending],[data-composer-mode],[data-open-lightbox],[data-reveal-external-media],[data-download-att],[data-jump-channel],[data-copy-code],[data-copy-text],[data-enable-demo],[data-leave-channel],[data-mark-unread],[data-remove-member],[data-start-dm-pk],[data-switch-kind],[data-jump-search-ch],[data-settings-tab],[data-set-theme],[data-set-accent],[data-set-density],[data-remove-plugin],[data-spawn-harness],[data-select-pty],[data-kill-pty],[data-open-external]");
   if (!btn) return;
 
+  if (btn.hasAttribute("data-toggle-workspace-menu")) {
+    store.state.workspaceMenuOpen = !store.state.workspaceMenuOpen;
+    store.emit();
+    return;
+  }
+  if (btn.dataset.reconnectCommunity) {
+    void store.reconnectCommunity(btn.dataset.reconnectCommunity);
+    return;
+  }
   if (btn.dataset.selectCommunity) {
     store.selectCommunity(btn.dataset.selectCommunity);
     return;
   }
   if (btn.dataset.openModal) {
     const m = btn.dataset.openModal as typeof store.state.modal;
+    store.state.workspaceMenuOpen = false;
     store.state.modal = m;
     if (m === "quick-switcher") store.state.switcherQuery = "";
     if (m === "search") store.state.searchQuery = "";
@@ -386,7 +401,7 @@ appRoot.addEventListener("click", (e) => {
 // macOS overlay titlebar double-click to zoom
 appRoot.addEventListener("dblclick", (e) => {
   const target = e.target as HTMLElement | null;
-  if (!target?.closest("[data-titlebar-drag]")) return;
+  if (!target?.closest("[data-bezel-drag-region],[data-titlebar-drag]")) return;
   if (target.closest("button, input, a")) return;
   if (hasNativeBridge()) {
     void nativeShell.titleBarDoubleClick().catch(() => {});
@@ -437,6 +452,11 @@ window.addEventListener("keydown", (e) => {
     return;
   }
   if (e.key === "Escape") {
+    if (store.state.workspaceMenuOpen) {
+      store.state.workspaceMenuOpen = false;
+      store.emit();
+      return;
+    }
     if (store.state.modal && store.state.modal !== "onboarding") {
       store.state.modal = null;
       store.state.lightbox = null;

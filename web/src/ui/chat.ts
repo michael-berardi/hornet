@@ -276,13 +276,15 @@ export function renderChatArea(store: HornetStore): string {
   if (!comm || !channel || !activeCommunityId || !activeChannelId) {
     return `
       <main class="chat-pane empty-pane">
-        <header class="chat-header ${settings.sidebarCollapsed ? "with-traffic-clearance" : ""}" data-titlebar-drag>
-          ${
-            settings.sidebarCollapsed
-              ? `<button type="button" class="icon-btn" data-toggle-sidebar title="Show Sidebar (Cmd+\\)">${ICONS.sidebar}</button>`
-              : ""
-          }
-          <span class="chat-title">Hornet</span>
+        <header class="chat-header ${settings.sidebarCollapsed ? "with-traffic-clearance" : ""}" data-bezel-drag-region data-titlebar-drag>
+          <div class="chat-header-left">
+            ${
+              settings.sidebarCollapsed
+                ? `<button type="button" class="icon-btn" data-toggle-sidebar title="Show Sidebar (Cmd+\\)" aria-label="Show Sidebar">${ICONS.sidebar}</button>`
+                : ""
+            }
+            <span class="chat-title">${comm ? escapeHtml(comm.name) : "Hornet"}</span>
+          </div>
         </header>
         <div class="empty-hero">
           <div class="empty-logo">${ICONS.hornet}</div>
@@ -390,14 +392,18 @@ export function renderChatArea(store: HornetStore): string {
 
   return `
     <main class="chat-pane" data-drop-upload-zone>
-      <header class="chat-header ${settings.sidebarCollapsed ? "with-traffic-clearance" : ""}" data-titlebar-drag>
+      <header class="chat-header ${settings.sidebarCollapsed ? "with-traffic-clearance" : ""}" data-bezel-drag-region data-titlebar-drag>
         <div class="chat-header-left">
           ${
             settings.sidebarCollapsed
-              ? `<button type="button" class="icon-btn" data-toggle-sidebar title="Show Sidebar (Cmd+\\)">${ICONS.sidebar}</button>`
+              ? `<button type="button" class="icon-btn" data-toggle-sidebar title="Show Sidebar (Cmd+\\)" aria-label="Show Sidebar">${ICONS.sidebar}</button>`
               : ""
           }
-          <span class="chat-channel-ico">${channel.isPrivate ? ICONS.lock : ICONS.hash}</span>
+          <span class="chat-channel-ico">${
+            channel.isDm
+              ? `<span class="dm-mini-avatar" style="background:${avatarColor(channel.participants.find((p) => p !== store.state.identity?.pubkey) ?? channel.id)}">${escapeHtml(initialsOf(label))}</span>`
+              : channel.isPrivate ? ICONS.lock : ICONS.hash
+          }</span>
           <h1 class="chat-title">${escapeHtml(label)}</h1>
           ${channel.about ? `<span class="chat-topic">${escapeHtml(channel.about)}</span>` : ""}
         </div>

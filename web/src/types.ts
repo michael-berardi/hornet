@@ -8,11 +8,25 @@ export interface IdentityInfo {
   hasBuzzDesktopKey?: boolean;
 }
 
+export interface ImportedLegacyCommunity {
+  url: string;
+  name?: string;
+}
+
+export interface ImportedBuzzProfile {
+  name?: string;
+  display_name?: string;
+  picture?: string;
+  about?: string;
+}
+
 export interface BuzzImportResult {
   pubkey: string;
   npub: string;
   importedPlugins?: string[];
-  legacyCommunities?: string[];
+  legacyCommunities?: (string | ImportedLegacyCommunity)[];
+  selectedCommunity?: string;
+  importedProfile?: ImportedBuzzProfile;
 }
 
 export interface NostrEvent {
@@ -78,6 +92,7 @@ export interface Channel {
   isClosed: boolean;
   isDm: boolean;
   participants: string[];
+  sourceKind?: number;
   createdAt: number;
   lastMessageAt: number;
   lastMessagePreview?: string;

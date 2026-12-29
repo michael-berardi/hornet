@@ -1,6 +1,6 @@
 [app]
 name = "Hornet"
-version = "0.1.2"
+version = "0.2.0"
 web = "web/dist"
 origin = "bezel://hornet"
 single_instance = "com.paretocybernetics.hornet"
@@ -14,7 +14,7 @@ min_height = 420
 center = true
 resizable = true
 title_bar = "overlay"
-traffic_light_position = [16, 22]
+traffic_light_position = [16, 24]
 file_drops = true
 
 [security]

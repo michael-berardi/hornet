@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0 — 2026-12-29
+
+### Fixed & Improved
+
+- **Sidebar & macOS Stoplights**: Removed the left community rail bar and placed macOS traffic lights cleanly above the workspace header using Bezel 0.7.12 live safe-area CSS vars (`--bezel-safe-area-top`, `--bezel-safe-area-left`, `data-bezel-drag-region`), with a workspace switcher popover (`Workspace ▾`), connection status indicator + retry action, and Agents/Settings footer buttons.
+- **Buzz Desktop Import**: `Import from Buzz Desktop` now reads Buzz Desktop's WebKit LocalStorage (`buzz-client.v1:<pubkey>`) in addition to macOS Keychain to import communities and profile metadata, deduplicates existing communities, and immediately connects/reconnects all configured relays after identity import.
+- **Live Buzz Relay Compatibility**: Waits for NIP-42 `AUTH` challenge & `OK` before sending initial `REQ`s on auth-required relays, parses Buzz `kind: 39000` `["t", "dm"]` channels with human peer names under Direct Messages, subscribes to `kind: 40002` agent messages alongside `kind: 9`, preserves plaintext DM messages safely, auto-selects `#general` on connect, and supports click/keyboard/drag channel selection.
+- Rebuilt on Bezel 0.7.12 with automatic traffic-light collision verification in `--mirror`.
+
 ## 0.1.2 — 2026-12-29
 
 - Rebuild on Bezel 0.7.10 for clean `--help` / `-h` exit-0 CLI handling without launching a GUI window, and align fallback Clack/Bezel version metadata.

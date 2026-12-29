@@ -27,12 +27,24 @@ export const KIND_AUTH = 22242;
 export const KIND_APP_DATA = 30078;
 export const KIND_CHANNEL_METADATA = 39000;
 export const KIND_CHANNEL_MEMBERS = 39002;
+export const KIND_AGENT_MESSAGE = 40002;
 export const KIND_MESSAGE_EDIT = 40003;
 export const KIND_DM_CREATE = 41010;
 export const KIND_MEMBERSHIP_ADDED = 44100;
 export const KIND_MEMBERSHIP_REMOVED = 44101;
 
 const HEX64_RE = /^[0-9a-f]{64}$/i;
+const NIP44_B64_RE = /^[A-Za-z0-9+/]+=*$/;
+
+/**
+ * Returns true if `content` looks like a NIP-44 v2 base64 payload
+ * (no whitespace, >= 132 base64 characters).
+ */
+export function looksLikeNip44Ciphertext(content: string): boolean {
+  if (!content || content.length < 132) return false;
+  if (/\s/.test(content)) return false;
+  return NIP44_B64_RE.test(content);
+}
 
 export function nowSec(): number {
   return Math.floor(Date.now() / 1000);
@@ -459,17 +471,32 @@ export function canonicalDmId(participants: string[]): string {
 export function parseChannelMetadata(event: NostrEvent, communityId: string): Channel | null {
   const id = tagVal(event.tags, "d") ?? tagVal(event.tags, "h");
   if (!id) return null;
-  const looksLikeDm = id.startsWith("dm-") || event.tags.some((t) => t[0] === "dm");
+  const name = tagVal(event.tags, "name") ?? id;
+  const looksLikeDm =
+    id.startsWith("dm-") ||
+    name.toLowerCase().startsWith("dm-") ||
+    event.tags.some((t) => t[0] === "dm") ||
+    event.tags.some((t) => t[0] === "t" && t[1]?.toLowerCase() === "dm");
+  const participants = looksLikeDm
+    ? [
+        ...new Set(
+          event.tags
+            .filter((t) => t[0] === "p" && isValidSha256Hex(t[1]))
+            .map((t) => t[1].toLowerCase())
+        )
+      ].sort()
+    : [];
   return {
     id,
     communityId,
-    name: tagVal(event.tags, "name") ?? id,
+    name,
     about: tagVal(event.tags, "about") ?? "",
     picture: tagVal(event.tags, "picture"),
     isPrivate: looksLikeDm || event.tags.some((t) => t[0] === "private"),
     isClosed: looksLikeDm || event.tags.some((t) => t[0] === "closed"),
     isDm: looksLikeDm,
-    participants: [],
+    participants,
+    sourceKind: event.kind,
     createdAt: event.created_at,
     lastMessageAt: 0
   };
@@ -583,6 +610,7 @@ export function parseDmChannel(event: NostrEvent, communityId: string): Channel 
     isClosed: true,
     isDm: true,
     participants,
+    sourceKind: KIND_DM_CREATE,
     createdAt: event.created_at,
     lastMessageAt: event.created_at
   };

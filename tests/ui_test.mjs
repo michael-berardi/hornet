@@ -1189,3 +1189,516 @@ test("security & ordering: DM cannot be downgraded by kind 39000, out-of-order 4
   assert.deepEqual(groupAfter.participants, [], "Existing non-DM group channel must not gain DM participants");
   delete globalThis.window;
 });
+
+
+/* ==================== 18. Regression: Sidebar / Stoplights / Workspace Switcher / Row Selection ==================== */
+
+test("ui overhaul: no community-rail, stoplight traffic strip, workspace bar + popover, collapsed clearance, and reliable row selection", async () => {
+  const { HornetStore } = await import("../web/src/store.ts");
+  const { renderSidebar, attachSidebarInteractions } = await import("../web/src/ui/sidebar.ts");
+  const { renderChatArea } = await import("../web/src/ui/chat.ts");
+
+  const store = new HornetStore();
+  store.enableDemoMode();
+
+  const html = renderSidebar(store);
+  assert.ok(!html.includes("community-rail"), "Left .community-rail must be completely removed");
+  assert.ok(html.includes("sidebar-traffic-strip"), "Must render .sidebar-traffic-strip at top of sidebar");
+  assert.ok(html.includes("data-bezel-drag-region"), "Traffic strip must carry data-bezel-drag-region");
+  assert.ok(html.includes("sidebar-workspace-bar"), "Must render .sidebar-workspace-bar below traffic strip");
+  assert.ok(
+    html.indexOf("sidebar-traffic-strip") < html.indexOf("sidebar-workspace-bar"),
+    "Traffic strip must appear above workspace bar"
+  );
+  assert.ok(html.includes("data-toggle-workspace-menu"), "Workspace switcher trigger expected");
+  assert.ok(html.includes('data-open-settings="agents"'), "Agents icon button expected in sidebar footer");
+  assert.ok(html.includes('data-open-settings="identity"'), "Settings icon button expected in sidebar footer");
+  assert.ok(!html.includes("ws-retry-btn"), "Connected workspace should not show retry button");
+
+  // Workspace popover open state
+  store.state.workspaceMenuOpen = true;
+  const openHtml = renderSidebar(store);
+  assert.ok(openHtml.includes("workspace-popover"), "Workspace switcher popover must render when open");
+  assert.ok(openHtml.includes('data-open-modal="add-community"'), "Popover must include Add Community action");
+  assert.ok(openHtml.includes("data-reconnect-community="), "Popover must include Reconnect action");
+
+  // Disconnected/error state renders retry button & subtle status label
+  const activeId = store.state.activeCommunityId;
+  store.state.relayStatus[activeId] = "error";
+  store.state.relayErrors[activeId] = "Connection refused";
+  const errHtml = renderSidebar(store);
+  assert.ok(errHtml.includes("ws-retry-btn"), "Error state must show compact retry button");
+  assert.ok(errHtml.includes("Connection error"), "Error state must show subtle status label");
+
+  // Collapsed sidebar -> chat-header gets traffic clearance, drag region, and expand button
+  store.state.settings.sidebarCollapsed = true;
+  assert.equal(renderSidebar(store), "", "Collapsed sidebar must render empty");
+  const chatHtml = renderChatArea(store);
+  assert.ok(chatHtml.includes("chat-header with-traffic-clearance"), "Collapsed chat header needs traffic clearance");
+  assert.ok(chatHtml.includes("data-bezel-drag-region"), "Chat header needs data-bezel-drag-region");
+  assert.ok(chatHtml.includes("data-toggle-sidebar"), "Collapsed chat header needs expand-sidebar button");
+
+  // Verify bezel.toml & buzz.css stoplight & safe-area rules
+  const bezelToml = fs.readFileSync(new URL("../bezel.toml", import.meta.url), "utf8");
+  assert.ok(bezelToml.includes("traffic_light_position = [16, 24]"), "bezel.toml must set traffic_light_position = [16, 24]");
+  const css = fs.readFileSync(new URL("../web/styles/buzz.css", import.meta.url), "utf8");
+  assert.ok(!css.includes(".community-rail"), "buzz.css must not define .community-rail");
+  assert.ok(css.includes("max(38px, var(--bezel-safe-area-top, 38px))"), "Traffic strip height must respect safe-area-top");
+  assert.ok(css.includes("var(--bezel-safe-area-left, 82px)"), "Traffic strip must reserve safe-area-left");
+  assert.ok(css.includes("calc(var(--bezel-safe-area-left, 82px) + 8px)"), "Collapsed chat-header must reserve safe-area-left + 8px");
+
+  // Reliable row selection via click AND keyboard Enter/Space
+  const makeRow = (chId, section) => {
+    const rowMap = new Map();
+    return {
+      dataset: { channelRow: chId, section },
+      classList: { add() {}, remove() {} },
+      addEventListener(type, fn) { rowMap.set(type, fn); },
+      fire(type, ev = {}) { rowMap.get(type)?.(ev); }
+    };
+  };
+  const rowA = makeRow("general", "channels");
+  const rowB = makeRow("announcements", "channels");
+  const fakeRoot = {
+    querySelector: () => null,
+    querySelectorAll: (sel) => (sel === "[data-channel-row]" ? [rowA, rowB] : [])
+  };
+  attachSidebarInteractions(fakeRoot, store);
+
+  // Normal click selects channel
+  rowA.fire("click");
+  assert.equal(store.state.activeChannelId, "general", "Normal click must select channel");
+
+  // Keyboard Enter selects channel
+  let prevented = false;
+  rowB.fire("keydown", { key: "Enter", preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(store.state.activeChannelId, "announcements", "Enter key must select channel");
+
+  // Keyboard Space selects channel
+  prevented = false;
+  rowA.fire("keydown", { key: " ", preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(store.state.activeChannelId, "general", "Space key must select channel");
+});
+
+/* ==================== 19. Regression: Buzz Desktop Import & Connection Lifecycle ==================== */
+
+test("import & lifecycle: init waits for identity, Buzz import deduplicates & applies profile, identity actions reconnect", async () => {
+  const { HornetStore } = await import("../web/src/store.ts");
+  const { resetNativeBridgeForTest } = await import("../web/src/ipc.ts");
+
+  const myPk = "1".repeat(64);
+  const calls = [];
+  const prevWindow = globalThis.window;
+
+  resetNativeBridgeForTest();
+  globalThis.window = {
+    bezel: {
+      invoke: async (cmd, payload) => {
+        calls.push({ cmd, payload });
+        if (cmd === "native.identity" && payload.action === "restore") {
+          return { pubkey: null, npub: null, hasBuzzDesktopKey: true };
+        }
+        if (cmd === "native.identity" && payload.action === "importBuzzDesktop") {
+          return {
+            pubkey: myPk,
+            npub: "npub1imported",
+            legacyCommunities: [
+              { url: "wss://alpha.example.org/", name: "Acme Legal" },
+              { url: "https://alpha.example.org", name: "Acme Duplicate" },
+              "wss://beta.example.org"
+            ],
+            selectedCommunity: "wss://beta.example.org",
+            importedProfile: { name: "alex", picture: "https://alpha.example.org/av.png", about: "Builder" }
+          };
+        }
+        if (cmd === "native.identity" && (payload.action === "create" || payload.action === "import")) {
+          return { pubkey: myPk, npub: "npub1created" };
+        }
+        if (cmd === "native.store" && payload.action === "load") {
+          return {
+            communities: [
+              { id: "existing-1", name: "alpha.example.org", relayUrl: "wss://alpha.example.org", httpUrl: "https://alpha.example.org", addedAt: 1 }
+            ],
+            activeCommunityId: "existing-1",
+            drafts: {},
+            settings: {},
+            seen: {}
+          };
+        }
+        if (cmd === "native.relay" && payload.action === "nip11") {
+          return { name: "Relay Info" };
+        }
+        if (cmd === "native.relay" && payload.action === "connect") {
+          return { id: payload.id, status: "connecting" };
+        }
+        if (cmd === "native.plugins" && (payload.action === "list" || payload.action === "importFromBuzz")) {
+          return { plugins: [], imported: [] };
+        }
+        if (cmd === "native.shell" && payload.action === "appInfo") {
+          return { name: "Hornet", version: "0.1.2", bezelVersion: "0.7.11", clackVersion: "0.10.11", platform: "macos" };
+        }
+        if (cmd === "native.shell" && payload.action === "notificationPermission") {
+          return { state: "granted" };
+        }
+        if (cmd === "native.shell" && payload.action === "takeDeepLinks") {
+          return { urls: [] };
+        }
+        return { ok: true };
+      },
+      on: () => () => {}
+    }
+  };
+
+  try {
+    // 1. init() with identity === null must NOT connect configured communities
+    const store = new HornetStore();
+    await store.init();
+    assert.equal(store.state.identity, null);
+    assert.equal(store.state.communities.length, 1);
+    assert.equal(
+      calls.filter((c) => c.cmd === "native.relay" && c.payload.action === "connect").length,
+      0,
+      "init() must NOT connect relays while identity is null"
+    );
+
+    // 2. importFromBuzzDesktop applies importedProfile, deduplicates by normalized URL, selects selectedCommunity, and reconnects pre-existing communities
+    calls.length = 0;
+    await store.importFromBuzzDesktop();
+    assert.equal(store.state.communities.length, 2, "Duplicate normalized relay URLs must be deduplicated");
+    assert.equal(store.state.communities[0].name, "Acme Legal", "Existing host-only name updated from imported membership");
+    assert.equal(store.state.profiles[myPk]?.name, "alex", "importedProfile must populate state.profiles[pubkey]");
+    assert.equal(store.state.profiles[myPk]?.about, "Builder");
+    const activeComm = store.getActiveCommunity();
+    assert.equal(activeComm?.relayUrl, "wss://beta.example.org", "selectedCommunity must become active");
+
+    const connectedIds = calls
+      .filter((c) => c.cmd === "native.relay" && c.payload.action === "connect")
+      .map((c) => c.payload.id);
+    assert.ok(connectedIds.includes("existing-1"), "Pre-existing community must be reconnected after Buzz import");
+
+    // 3. reconnectCommunity explicitly reconnects
+    calls.length = 0;
+    await store.reconnectCommunity("existing-1");
+    assert.ok(
+      calls.some((c) => c.cmd === "native.relay" && c.payload.action === "connect" && c.payload.id === "existing-1"),
+      "reconnectCommunity must invoke native.relay.connect"
+    );
+
+    // 4. createIdentity & importIdentity reconnect configured communities
+    calls.length = 0;
+    await store.createIdentity();
+    assert.ok(
+      calls.some((c) => c.cmd === "native.relay" && c.payload.action === "connect" && c.payload.id === "existing-1"),
+      "createIdentity must reconnect configured communities"
+    );
+
+    calls.length = 0;
+    await store.importIdentity("2".repeat(64));
+    assert.ok(
+      calls.some((c) => c.cmd === "native.relay" && c.payload.action === "connect" && c.payload.id === "existing-1"),
+      "importIdentity must reconnect configured communities"
+    );
+
+    store.relay.destroy();
+  } finally {
+    resetNativeBridgeForTest();
+    globalThis.window = prevWindow;
+  }
+});
+
+/* ==================== 20. Regression: Live Buzz Relay Protocol (NIP-42 wait, kind 39000 DMs, kind 40002, plaintext DM, default channel) ==================== */
+
+test("live buzz relay: NIP-42 AUTH wait ordering, kind 39000 UUID DMs, kind 40002 agent messages, plaintext DM fallback, and #general auto-select", async () => {
+  const { RelayManager } = await import("../web/src/relayClient.ts");
+  const { HornetStore } = await import("../web/src/store.ts");
+  const {
+    KIND_AGENT_MESSAGE,
+    KIND_CHANNEL_METADATA,
+    KIND_CHAT_MESSAGE,
+    looksLikeNip44Ciphertext,
+    parseChannelMetadata
+  } = await import("../web/src/protocol/nostr.ts");
+
+  const myPk = "a".repeat(64);
+  const peerPk = "b".repeat(64);
+  const comm = {
+    id: "buzz-live",
+    name: "Acme Workspace",
+    relayUrl: "wss://buzz.example.org",
+    httpUrl: "https://buzz.example.org",
+    addedAt: 1
+  };
+
+  // A. NIP-42 AUTH ordering when limitation.auth_required === true
+  const sent = [];
+  const statuses = [];
+  const msgs = [];
+  let seq = 1;
+  let decryptCalls = 0;
+
+  const rmAuth = new RelayManager(
+    {
+      onStatus: (_cid, st) => statuses.push(st),
+      onNip11: () => {},
+      onChannel: () => {},
+      onMembers: () => {},
+      onProfile: () => {},
+      onMessage: (_cid, m) => msgs.push(m),
+      onMessageEdit: () => {},
+      onReaction: () => {},
+      onDeletion: () => {},
+      onReadState: () => {},
+      onStars: () => {},
+      onSidebarSort: () => {},
+      isDmChannel: (_cid, chId) => chId === "uuid-dm-1"
+    },
+    {
+      hasBridge: () => true,
+      authWaitMs: 80,
+      nip11: async () => ({ name: "Buzz Relay", limitation: { auth_required: true } }),
+      connectRaw: async (id) => ({ id, status: "connected" }),
+      signEvent: async (u) => ({ ...u, id: `auth-ev-${seq++}`, pubkey: myPk, sig: "ok-sig" }),
+      verifyEvent: async () => ({ valid: true }),
+      nip44Decrypt: async () => {
+        decryptCalls++;
+        throw new Error("not ciphertext");
+      },
+      sendRaw: async (_cid, raw) => {
+        sent.push(JSON.parse(raw));
+        return { ok: true };
+      }
+    }
+  );
+  rmAuth.setMyPubkey(myPk);
+  await rmAuth.connect(comm);
+
+  // Immediately after open: MUST stay "connecting" and send ZERO REQs while waiting for AUTH
+  assert.equal(statuses[statuses.length - 1], "connecting");
+  assert.equal(sent.length, 0, "Must wait for NIP-42 AUTH challenge before sending initial REQs");
+
+  // Relay sends AUTH challenge within wait window
+  await rmAuth.handleRawMessage(comm.id, JSON.stringify(["AUTH", "live-chal-1"]));
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0][0], "AUTH");
+  assert.equal(statuses[statuses.length - 1], "connecting", "Must stay connecting until AUTH OK");
+
+  // Relay sends OK for AUTH -> marks connected and sends initial meta + appdata REQs
+  await rmAuth.handleRawMessage(comm.id, JSON.stringify(["OK", sent[0][1].id, true, ""]));
+  assert.equal(statuses[statuses.length - 1], "connected");
+  assert.ok(sent.some((f) => f[0] === "REQ" && f[1] === "meta"), "Must send meta REQ after AUTH OK");
+  assert.ok(sent.some((f) => f[0] === "REQ" && f[1] === "appdata"), "Must send appdata REQ after AUTH OK");
+
+  // Channel subscription includes KIND_AGENT_MESSAGE (40002) alongside KIND_CHAT_MESSAGE (9)
+  rmAuth.subscribeChannel(comm.id, "uuid-dm-1");
+  const chReq = sent.find((f) => f[0] === "REQ" && f[1] === "ch:uuid-dm-1");
+  assert.ok(chReq, "Channel REQ must be sent");
+  assert.ok(chReq[2].kinds.includes(KIND_CHAT_MESSAGE));
+  assert.ok(chReq[2].kinds.includes(KIND_AGENT_MESSAGE), "Channel REQ must subscribe to kind 40002");
+
+  // Plaintext kind 9 in closed Buzz DM MUST NOT attempt NIP-44 decrypt or corrupt content
+  assert.equal(looksLikeNip44Ciphertext("Hello from Buzz DM!"), false);
+  await rmAuth.handleRawMessage(
+    comm.id,
+    JSON.stringify([
+      "EVENT",
+      "ch:uuid-dm-1",
+      {
+        id: "dm-plain-1",
+        pubkey: peerPk,
+        created_at: 1000,
+        kind: KIND_CHAT_MESSAGE,
+        tags: [["h", "uuid-dm-1"]],
+        content: "Hello from Buzz DM!",
+        sig: "ok-sig"
+      }
+    ])
+  );
+  assert.equal(decryptCalls, 0, "Plaintext DM message must not invoke nip44Decrypt");
+  assert.equal(msgs[0]?.content, "Hello from Buzz DM!");
+
+  // Even if a base64-looking >=132 char string fails NIP-44 decrypt, preserve original content
+  const fakeB64 = "A".repeat(140);
+  assert.equal(looksLikeNip44Ciphertext(fakeB64), true);
+  await rmAuth.handleRawMessage(
+    comm.id,
+    JSON.stringify([
+      "EVENT",
+      "ch:uuid-dm-1",
+      {
+        id: "dm-b64-fallback",
+        pubkey: peerPk,
+        created_at: 1001,
+        kind: KIND_CHAT_MESSAGE,
+        tags: [["h", "uuid-dm-1"]],
+        content: fakeB64,
+        sig: "ok-sig"
+      }
+    ])
+  );
+  assert.equal(decryptCalls, 1);
+  assert.equal(msgs[1]?.content, fakeB64, "Failed decrypt must fall back to original plaintext");
+
+  // Incoming kind 40002 agent message parses and delivers as chat message
+  await rmAuth.handleRawMessage(
+    comm.id,
+    JSON.stringify([
+      "EVENT",
+      "ch:uuid-dm-1",
+      {
+        id: "agent-msg-1",
+        pubkey: peerPk,
+        created_at: 1002,
+        kind: KIND_AGENT_MESSAGE,
+        tags: [["h", "uuid-dm-1"]],
+        content: "Automated agent update",
+        sig: "ok-sig"
+      }
+    ])
+  );
+  assert.equal(msgs[2]?.id, "agent-msg-1");
+  assert.equal(msgs[2]?.content, "Automated agent update");
+  rmAuth.destroy();
+
+  // B. Non-auth relay proceeds after authWaitMs timeout and marks connected
+  const noAuthSent = [];
+  const noAuthStatuses = [];
+  const rmOpen = new RelayManager(
+    {
+      onStatus: (_cid, st) => noAuthStatuses.push(st),
+      onNip11: () => {},
+      onChannel: () => {},
+      onMembers: () => {},
+      onProfile: () => {},
+      onMessage: () => {},
+      onMessageEdit: () => {},
+      onReaction: () => {},
+      onDeletion: () => {},
+      onReadState: () => {},
+      onStars: () => {},
+      onSidebarSort: () => {}
+    },
+    {
+      hasBridge: () => true,
+      authWaitMs: 35,
+      sendRaw: async (_cid, raw) => {
+        noAuthSent.push(JSON.parse(raw));
+        return { ok: true };
+      }
+    }
+  );
+  rmOpen.registerCommunity(comm);
+  rmOpen.handleOpen(comm.id);
+  assert.equal(noAuthSent.length, 0);
+  assert.equal(noAuthStatuses[noAuthStatuses.length - 1], "connecting");
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(noAuthStatuses[noAuthStatuses.length - 1], "connected");
+  assert.ok(noAuthSent.some((f) => f[0] === "REQ" && f[1] === "meta"));
+  rmOpen.destroy();
+
+  // C. Real Buzz kind 39000 UUID DM parsing, onChannel retention, onMembers fallback, getChannelLabel, and #general auto-select
+  const dmEv = {
+    id: "ev-dm-39000",
+    pubkey: peerPk,
+    created_at: 2000,
+    kind: KIND_CHANNEL_METADATA,
+    tags: [
+      ["d", "9f4b2c1e-88aa-4c11-9001-abcdef123456"],
+      ["name", "dm-alice-bob"],
+      ["t", "dm"],
+      ["private"],
+      ["closed"],
+      ["p", myPk],
+      ["p", peerPk]
+    ],
+    content: "",
+    sig: "0".repeat(128)
+  };
+  const parsedDm = parseChannelMetadata(dmEv, comm.id);
+  assert.equal(parsedDm.isDm, true, "kind 39000 with ['t','dm'] must set isDm=true");
+  assert.deepEqual(parsedDm.participants, [myPk, peerPk], "Must extract hex64 p tags");
+
+  const store = new HornetStore();
+  store.state.identity = { pubkey: myPk, npub: "npub1me" };
+  store.state.communities = [comm];
+  store.state.activeCommunityId = comm.id;
+
+  const cb = store.relay.callbacks;
+  // DM arrives first -> gets selected temporarily
+  cb.onChannel(comm.id, parsedDm);
+  assert.equal(store.state.channels[comm.id].length, 1, "UUID kind 39000 Buzz DM must NEVER be dropped");
+  assert.equal(store.state.activeChannelId, parsedDm.id);
+
+  // Without peer profile yet, getChannelLabel formats dm-alice-bob cleanly; with profile, uses peer display_name
+  store.state.profiles[myPk] = { pubkey: myPk, name: "bob", display_name: "Bob Builder" };
+  assert.equal(store.getChannelLabel(parsedDm), "Alice");
+  cb.onProfile({ pubkey: peerPk, display_name: "Alice Mercer", name: "alice", updatedAt: 10 });
+  assert.equal(store.getChannelLabel(parsedDm), "Alice Mercer");
+
+  // DM with empty participants gets populated from onMembers (kind 39002)
+  const dmNoP = parseChannelMetadata(
+    {
+      id: "ev-dm-nop",
+      pubkey: peerPk,
+      created_at: 2001,
+      kind: KIND_CHANNEL_METADATA,
+      tags: [["d", "uuid-dm-members"], ["name", "dm-peer"], ["t", "dm"]],
+      content: "",
+      sig: "0".repeat(128)
+    },
+    comm.id
+  );
+  cb.onChannel(comm.id, dmNoP);
+  cb.onMembers(comm.id, "uuid-dm-members", [
+    { pubkey: myPk, roles: ["member"] },
+    { pubkey: peerPk, roles: ["member"] }
+  ]);
+  const hydratedDm = store.state.channels[comm.id].find((c) => c.id === "uuid-dm-members");
+  assert.deepEqual(hydratedDm.participants, [myPk, peerPk], "onMembers must hydrate empty DM participants");
+
+  // Non-DM channel arrives after DM -> auto-select upgrades from empty DM to random, then to general
+  cb.onChannel(comm.id, {
+    id: "random",
+    communityId: comm.id,
+    name: "random",
+    about: "",
+    isPrivate: false,
+    isClosed: false,
+    isDm: false,
+    participants: [],
+    createdAt: 2002,
+    lastMessageAt: 0
+  });
+  assert.equal(store.state.activeChannelId, "random", "Non-DM channel should be preferred over initial DM");
+
+  cb.onChannel(comm.id, {
+    id: "general",
+    communityId: comm.id,
+    name: "general",
+    about: "",
+    isPrivate: false,
+    isClosed: false,
+    isDm: false,
+    participants: [],
+    createdAt: 2003,
+    lastMessageAt: 0
+  });
+  assert.equal(store.state.activeChannelId, "general", "general should be preferred as default channel");
+
+  // Once user explicitly selects a DM, incoming channels must NOT steal focus
+  store.selectChannel(parsedDm.id);
+  cb.onChannel(comm.id, {
+    id: "announcements",
+    communityId: comm.id,
+    name: "announcements",
+    about: "",
+    isPrivate: false,
+    isClosed: false,
+    isDm: false,
+    participants: [],
+    createdAt: 2004,
+    lastMessageAt: 0
+  });
+  assert.equal(store.state.activeChannelId, parsedDm.id, "Manual user selection must be preserved");
+});

@@ -17,6 +17,7 @@
 #import <IOKit/pwr_mgt/IOPMLib.h>
 #import <CommonCrypto/CommonDigest.h>
 #include <fcntl.h>
+#include <sqlite3.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -655,6 +656,180 @@ static void start_ws_receive_loop(NSString *socketId, NSURLSessionWebSocketTask 
     }];
 }
 
+static NSString *normalize_buzz_relay_url_key(NSString *raw) {
+    NSString *s = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    while ([s hasSuffix:@"/"]) {
+        s = [s substringToIndex:s.length - 1];
+    }
+    NSString *lower = [s lowercaseString];
+    if ([lower hasPrefix:@"https://"]) {
+        return [@"wss://" stringByAppendingString:[lower substringFromIndex:8]];
+    }
+    if ([lower hasPrefix:@"http://"]) {
+        return [@"ws://" stringByAppendingString:[lower substringFromIndex:7]];
+    }
+    if (![lower hasPrefix:@"wss://"] && ![lower hasPrefix:@"ws://"] && lower.length > 0) {
+        return [@"wss://" stringByAppendingString:lower];
+    }
+    return lower;
+}
+
+static id parse_localstorage_json_blob(const void *bytes, int len) {
+    if (!bytes || len <= 0) return nil;
+    NSData *raw = [NSData dataWithBytes:bytes length:(NSUInteger)len];
+
+    /* 1. Try direct UTF-8 JSON */
+    id obj = [NSJSONSerialization JSONObjectWithData:raw options:0 error:nil];
+    if ([obj isKindOfClass:[NSDictionary class]]) {
+        return obj;
+    }
+
+    /* 2. WebKit LocalStorage stores ItemTable values as UTF-16LE blobs */
+    if (len >= 2 && (len % 2) == 0) {
+        NSString *u16 = [[NSString alloc] initWithData:raw encoding:NSUTF16LittleEndianStringEncoding];
+        if (u16.length > 0) {
+            NSData *utf8 = [u16 dataUsingEncoding:NSUTF8StringEncoding];
+            if (utf8) {
+                id obj16 = [NSJSONSerialization JSONObjectWithData:utf8 options:0 error:nil];
+                if ([obj16 isKindOfClass:[NSDictionary class]]) {
+                    return obj16;
+                }
+            }
+        }
+    }
+
+    /* 3. Fallback UTF-16 (with BOM / native endian) */
+    NSString *u16Any = [[NSString alloc] initWithData:raw encoding:NSUTF16StringEncoding];
+    if (u16Any.length > 0) {
+        NSData *utf8 = [u16Any dataUsingEncoding:NSUTF8StringEncoding];
+        if (utf8) {
+            id objAny = [NSJSONSerialization JSONObjectWithData:utf8 options:0 error:nil];
+            if ([objAny isKindOfClass:[NSDictionary class]]) {
+                return objAny;
+            }
+        }
+    }
+
+    return nil;
+}
+
+static void load_buzz_desktop_localstorage(
+    NSString *pubkeyHex,
+    NSMutableArray<NSDictionary *> *outCommunities,
+    NSMutableDictionary<NSString *, NSString *> *outProfile,
+    NSString * __autoreleasing *outSelected
+) {
+    if (!pubkeyHex || pubkeyHex.length == 0) return;
+    NSString *baseDir = [NSHomeDirectory() stringByAppendingPathComponent:
+        @"Library/WebKit/xyz.block.buzz.desktop/WebsiteData/Default"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:baseDir isDirectory:&isDir] || !isDir) return;
+
+    NSString *targetKey = [NSString stringWithFormat:@"buzz-client.v1:%@", [pubkeyHex lowercaseString]];
+    NSMutableSet<NSString *> *seenUrls = [NSMutableSet set];
+    NSDirectoryEnumerator<NSString *> *en = [fm enumeratorAtPath:baseDir];
+    NSString *rel = nil;
+
+    while ((rel = [en nextObject]) != nil) {
+        if (![rel hasSuffix:@"LocalStorage/localstorage.sqlite3"] &&
+            ![rel isEqualToString:@"localstorage.sqlite3"]) {
+            continue;
+        }
+        NSString *dbPath = [baseDir stringByAppendingPathComponent:rel];
+        sqlite3 *db = NULL;
+        if (sqlite3_open_v2(dbPath.UTF8String, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
+            if (db) {
+                sqlite3_close(db);
+                db = NULL;
+            }
+            NSString *uri = [NSString stringWithFormat:@"file:%@?immutable=1",
+                [dbPath stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLPathAllowedCharacterSet]]];
+            if (sqlite3_open_v2(uri.UTF8String, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, NULL) != SQLITE_OK) {
+                if (db) sqlite3_close(db);
+                continue;
+            }
+        }
+
+        sqlite3_stmt *stmt = NULL;
+        const char *sql = "SELECT value FROM ItemTable WHERE key = ? LIMIT 1";
+        if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
+            sqlite3_bind_text(stmt, 1, targetKey.UTF8String, -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(stmt) == SQLITE_ROW) {
+                const void *blob = sqlite3_column_blob(stmt, 0);
+                int blobLen = sqlite3_column_bytes(stmt, 0);
+                id parsed = parse_localstorage_json_blob(blob, blobLen);
+                if ([parsed isKindOfClass:[NSDictionary class]]) {
+                    NSDictionary *dict = (NSDictionary *)parsed;
+
+                    id memberships = dict[@"memberships"];
+                    if ([memberships isKindOfClass:[NSArray class]]) {
+                        for (id item in (NSArray *)memberships) {
+                            NSString *urlStr = nil;
+                            NSString *nameStr = nil;
+                            if ([item isKindOfClass:[NSString class]]) {
+                                urlStr = [(NSString *)item stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                            } else if ([item isKindOfClass:[NSDictionary class]]) {
+                                NSDictionary *m = (NSDictionary *)item;
+                                id rawUrl = [m[@"id"] isKindOfClass:[NSString class]] ? m[@"id"] :
+                                            ([m[@"url"] isKindOfClass:[NSString class]] ? m[@"url"] :
+                                            ([m[@"relayUrl"] isKindOfClass:[NSString class]] ? m[@"relayUrl"] : nil));
+                                if (rawUrl) {
+                                    urlStr = [(NSString *)rawUrl stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                                }
+                                if ([m[@"name"] isKindOfClass:[NSString class]]) {
+                                    nameStr = [(NSString *)m[@"name"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                                }
+                            }
+                            if (urlStr.length > 0) {
+                                NSString *normKey = normalize_buzz_relay_url_key(urlStr);
+                                if (normKey.length > 0 && ![seenUrls containsObject:normKey]) {
+                                    [seenUrls addObject:normKey];
+                                    NSMutableDictionary *entry = [NSMutableDictionary dictionary];
+                                    entry[@"url"] = urlStr;
+                                    if (nameStr.length > 0) entry[@"name"] = nameStr;
+                                    [outCommunities addObject:entry];
+                                }
+                            }
+                        }
+                    }
+
+                    if ([dict[@"selected"] isKindOfClass:[NSString class]]) {
+                        NSString *sel = [(NSString *)dict[@"selected"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                        if (sel.length > 0) {
+                            if (outSelected) *outSelected = sel;
+                            NSString *normSel = normalize_buzz_relay_url_key(sel);
+                            if (normSel.length > 0 && ![seenUrls containsObject:normSel]) {
+                                [seenUrls addObject:normSel];
+                                [outCommunities addObject:@{@"url": sel}];
+                            }
+                        }
+                    }
+
+                    if ([dict[@"profile"] isKindOfClass:[NSDictionary class]]) {
+                        NSDictionary *prof = (NSDictionary *)dict[@"profile"];
+                        for (NSString *field in @[@"name", @"display_name", @"picture", @"about"]) {
+                            id v = prof[field];
+                            if ([v isKindOfClass:[NSString class]]) {
+                                NSString *trimmed = [(NSString *)v stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                                if (trimmed.length > 0 && !outProfile[field]) {
+                                    outProfile[field] = trimmed;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            sqlite3_finalize(stmt);
+        }
+        sqlite3_close(db);
+
+        if (outCommunities.count > 0 || outProfile.count > 0) {
+            break;
+        }
+    }
+}
+
 /* ---- Command handlers ---- */
 static char *handle_identity(NSDictionary *req) {
     NSString *action = [req[@"action"] isKindOfClass:[NSString class]] ? req[@"action"] : @"";
@@ -747,9 +922,21 @@ static char *handle_identity(NSDictionary *req) {
         NSMutableDictionary *res = [current_identity_dict_locked() mutableCopy];
         [gStateLock unlock];
         hornet_wipe(sk, sizeof(sk));
+        NSMutableArray<NSDictionary *> *legacyCommunities = [NSMutableArray array];
+        NSMutableDictionary<NSString *, NSString *> *importedProfile = [NSMutableDictionary dictionary];
+        NSString *selectedCommunity = nil;
+        NSString *pubkeyHex = [res[@"pubkey"] isKindOfClass:[NSString class]] ? res[@"pubkey"] : @"";
+        load_buzz_desktop_localstorage(pubkeyHex, legacyCommunities, importedProfile, &selectedCommunity);
+
         res[@"importedFromBuzz"] = @YES;
         res[@"importedPlugins"] = @[];
-        res[@"legacyCommunities"] = @[];
+        res[@"legacyCommunities"] = legacyCommunities;
+        if (importedProfile.count > 0) {
+            res[@"importedProfile"] = importedProfile;
+        }
+        if (selectedCommunity.length > 0) {
+            res[@"selectedCommunity"] = selectedCommunity;
+        }
         return bezel_json_from_obj(res);
     }
 

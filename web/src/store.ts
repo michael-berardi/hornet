@@ -26,6 +26,8 @@ import {
   buildProfileEvent,
   buildReactionEvent,
   isSameOriginAsRelay,
+  isValidSha256Hex,
+  KIND_DM_CREATE,
   normalizeRelayUrl,
   nowSec,
   parseCommunityLink,
@@ -117,7 +119,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   accent: "amber",
   density: "comfortable",
   fontSize: 14,
-  sidebarWidth: 260,
+  sidebarWidth: 256,
   sidebarCollapsed: false,
   notificationsEnabled: true,
   notificationsMentionsOnly: false,
@@ -171,6 +173,7 @@ export interface AppState {
   searchQuery: string;
   switcherQuery: string;
   pendingDeepLink: string | null;
+  workspaceMenuOpen: boolean;
 }
 
 type Listener = () => void;
@@ -179,6 +182,7 @@ export class HornetStore {
   state: AppState;
   private pendingEdits = new Map<string, MessageEdit[]>();
   private pendingDeletions = new Map<string, Set<string>>();
+  private userSelectedChannel = new Set<string>();
   relay: RelayManager;
   pluginHost: PluginHost;
   private listeners = new Set<Listener>();
@@ -238,7 +242,8 @@ export class HornetStore {
       composerPreview: false,
       searchQuery: "",
       switcherQuery: "",
-      pendingDeepLink: null
+      pendingDeepLink: null,
+      workspaceMenuOpen: false
     };
 
     this.pluginHost = new PluginHost({
@@ -310,10 +315,18 @@ export class HornetStore {
       onChannel: (communityId, channel) => {
         const myPk = this.state.identity?.pubkey?.toLowerCase();
         if (channel.isDm && channel.participants.length > 0) {
-          const normalized = [...new Set(channel.participants.map((p) => p.toLowerCase()))].sort();
-          if (normalized.length !== 2) return;
-          if (myPk && !normalized.includes(myPk)) return;
-          if (channel.id !== canonicalDmId(normalized)) return;
+          const normalized = [
+            ...new Set(
+              channel.participants
+                .map((p) => p.trim().toLowerCase())
+                .filter((p) => isValidSha256Hex(p))
+            )
+          ].sort();
+          if (channel.sourceKind === KIND_DM_CREATE) {
+            if (normalized.length !== 2) return;
+            if (myPk && !normalized.includes(myPk)) return;
+            if (channel.id !== canonicalDmId(normalized)) return;
+          }
           channel = { ...channel, participants: normalized };
         }
         const list = this.state.channels[communityId] ?? [];
@@ -322,9 +335,9 @@ export class HornetStore {
           const prev = list[idx];
           // Never allow a known non-DM group channel to be hijacked into a DM
           if (!prev.isDm && channel.isDm) return;
-          const keepDm = Boolean(prev.isDm || prev.id.startsWith("dm-"));
+          const keepDm = Boolean(prev.isDm || prev.id.startsWith("dm-") || channel.isDm);
           // DM participants are strictly immutable once established; never let a forged event redirect encryption
-          const keepParticipants = prev.isDm
+          const keepParticipants = keepDm
             ? (prev.participants.length > 0 ? prev.participants : channel.participants)
             : [];
           list[idx] = {
@@ -341,19 +354,52 @@ export class HornetStore {
         this.state.channels[communityId] = list;
         // Subscribe to every discovered/joined channel so unread counts & notifications stay live
         this.relay.subscribeChannel(communityId, channel.id);
-        if (communityId === this.state.activeCommunityId && !this.state.activeChannelId) {
-          this.selectChannel(channel.id);
+        if (communityId === this.state.activeCommunityId) {
+          const incoming = list.find((c) => c.id === channel.id) ?? channel;
+          if (!this.state.activeChannelId) {
+            this.selectChannel(incoming.id, false);
+          } else if (!this.userSelectedChannel.has(communityId)) {
+            const cur = list.find((c) => c.id === this.state.activeChannelId);
+            const isIncomingGeneral =
+              !incoming.isDm &&
+              (incoming.name.toLowerCase() === "general" || incoming.id.toLowerCase() === "general");
+            const isCurGeneral =
+              Boolean(cur) &&
+              !cur!.isDm &&
+              (cur!.name.toLowerCase() === "general" || cur!.id.toLowerCase() === "general");
+            if ((cur?.isDm && !incoming.isDm) || (!isCurGeneral && isIncomingGeneral)) {
+              this.selectChannel(incoming.id, false);
+            }
+          }
         }
         this.emit();
       },
       onMembers: (communityId, channelId, members) => {
         this.state.members[`${communityId}:${channelId}`] = members;
+        const ch = (this.state.channels[communityId] ?? []).find((c) => c.id === channelId);
+        if (ch && ch.isDm && ch.participants.length === 0 && members.length > 0) {
+          const pks = [
+            ...new Set(
+              members
+                .map((m) => m.pubkey.trim().toLowerCase())
+                .filter((p) => isValidSha256Hex(p))
+            )
+          ].sort();
+          if (pks.length > 0) {
+            ch.participants = pks;
+          }
+        }
         this.emit();
       },
       onProfile: (profile) => {
-        const existing = this.state.profiles[profile.pubkey];
+        const key = profile.pubkey.toLowerCase();
+        const existing = this.state.profiles[key] ?? this.state.profiles[profile.pubkey];
         if (!existing || (profile.updatedAt ?? 0) >= (existing.updatedAt ?? 0)) {
-          this.state.profiles[profile.pubkey] = { ...existing, ...profile };
+          const merged = { ...existing, ...profile, pubkey: key };
+          this.state.profiles[key] = merged;
+          if (profile.pubkey !== key) {
+            this.state.profiles[profile.pubkey] = merged;
+          }
           this.emit();
         }
       },
@@ -595,9 +641,11 @@ export class HornetStore {
       this.state.ready = true;
       this.emit();
 
-      // Connect all configured communities
-      for (const comm of this.state.communities) {
-        void this.relay.connect(comm);
+      // Connect configured communities only once an identity is available
+      if (this.state.identity) {
+        for (const comm of this.state.communities) {
+          void this.relay.connect(comm);
+        }
       }
 
       // Check queued deep links
@@ -647,6 +695,26 @@ export class HornetStore {
 
   /* ==================== Identity Actions ==================== */
 
+  async reconnectCommunity(communityId: string): Promise<void> {
+    const comm = this.state.communities.find((c) => c.id === communityId);
+    if (!comm) return;
+    this.state.workspaceMenuOpen = false;
+    delete this.state.relayErrors[communityId];
+    this.state.relayStatus[communityId] = "connecting";
+    this.emit();
+    if (this.state.demoMode && !hasNativeBridge()) {
+      this.state.relayStatus[communityId] = "connected";
+      this.emit();
+      return;
+    }
+    await this.relay.reconnect(comm);
+  }
+
+  private async reconnectAllCommunities(skipIds?: Set<string>): Promise<void> {
+    const targets = this.state.communities.filter((c) => !skipIds?.has(c.id));
+    await Promise.allSettled(targets.map((comm) => this.relay.reconnect(comm)));
+  }
+
   async createIdentity(): Promise<void> {
     if (!hasNativeBridge()) {
       this.enableDemoMode();
@@ -656,6 +724,7 @@ export class HornetStore {
     const res = await nativeIdentity.create();
     this.state.identity = { pubkey: res.pubkey, npub: res.npub };
     this.relay.setMyPubkey(res.pubkey);
+    await this.reconnectAllCommunities();
     this.state.modal = this.state.communities.length === 0 ? "add-community" : null;
     this.toast("New Nostr identity created", "success");
     this.emit();
@@ -671,6 +740,7 @@ export class HornetStore {
     const res = await nativeIdentity.import(secret.trim());
     this.state.identity = { pubkey: res.pubkey, npub: res.npub };
     this.relay.setMyPubkey(res.pubkey);
+    await this.reconnectAllCommunities();
     this.state.modal = this.state.communities.length === 0 ? "add-community" : null;
     this.toast("Identity imported to Keychain", "success");
     this.emit();
@@ -683,22 +753,79 @@ export class HornetStore {
       return;
     }
     const res = await nativeIdentity.importBuzzDesktop();
+    const pkKey = res.pubkey.toLowerCase();
     this.state.identity = { pubkey: res.pubkey, npub: res.npub, hasBuzzDesktopKey: true };
     this.relay.setMyPubkey(res.pubkey);
+
+    if (res.importedProfile && typeof res.importedProfile === "object") {
+      const existing = this.state.profiles[pkKey] ?? this.state.profiles[res.pubkey];
+      const merged: UserProfile = {
+        ...existing,
+        pubkey: pkKey,
+        ...(res.importedProfile.name ? { name: res.importedProfile.name } : {}),
+        ...(res.importedProfile.display_name
+          ? { display_name: res.importedProfile.display_name }
+          : res.importedProfile.name && !existing?.display_name
+            ? { display_name: res.importedProfile.name }
+            : {}),
+        ...(res.importedProfile.picture ? { picture: res.importedProfile.picture } : {}),
+        ...(res.importedProfile.about ? { about: res.importedProfile.about } : {})
+      };
+      this.state.profiles[pkKey] = merged;
+      if (res.pubkey !== pkKey) {
+        this.state.profiles[res.pubkey] = merged;
+      }
+    }
 
     const legacyCommunities = Array.isArray(res.legacyCommunities) ? res.legacyCommunities : [];
     const importedIdentityPlugins = Array.isArray(res.importedPlugins) ? res.importedPlugins : [];
 
+    const existingByUrl = new Map<string, Community>();
+    for (const c of this.state.communities) {
+      existingByUrl.set(normalizeRelayUrl(c.relayUrl).toLowerCase(), c);
+    }
+
+    const newlyAddedIds = new Set<string>();
     let addedCommunities = 0;
-    for (const relayUrl of legacyCommunities) {
-      if (typeof relayUrl !== "string" || !relayUrl.trim()) continue;
+    let updatedExistingName = false;
+    for (const entry of legacyCommunities) {
+      const rawUrl = typeof entry === "string" ? entry : entry?.url;
+      const customName = typeof entry === "string" ? undefined : entry?.name;
+      if (typeof rawUrl !== "string" || !rawUrl.trim()) continue;
+      const normUrl = normalizeRelayUrl(rawUrl).toLowerCase();
+      const existing = existingByUrl.get(normUrl);
+      if (existing) {
+        const hostOnly = existing.relayUrl.replace(/^wss?:\/\//, "").split("/")[0];
+        if (customName?.trim() && existing.name === hostOnly) {
+          existing.name = customName.trim();
+          updatedExistingName = true;
+        }
+        continue;
+      }
       try {
-        await this.addCommunity(relayUrl);
+        const added = await this.addCommunity(rawUrl, customName);
+        existingByUrl.set(normalizeRelayUrl(added.relayUrl).toLowerCase(), added);
+        newlyAddedIds.add(added.id);
         addedCommunities++;
       } catch {
         // Continue importing remaining communities
       }
     }
+
+    if (updatedExistingName) {
+      await this.persistCommunities();
+    }
+
+    if (typeof res.selectedCommunity === "string" && res.selectedCommunity.trim()) {
+      const target = existingByUrl.get(normalizeRelayUrl(res.selectedCommunity).toLowerCase());
+      if (target) {
+        this.state.activeCommunityId = target.id;
+        await this.persistCommunities();
+      }
+    }
+
+    // Reconnect any pre-existing configured communities with the newly imported identity
+    await this.reconnectAllCommunities(newlyAddedIds);
 
     const pluginImport = await nativePlugins
       .importFromBuzz()
@@ -854,14 +981,22 @@ export class HornetStore {
   }
 
   selectCommunity(communityId: string): void {
-    if (this.state.activeCommunityId === communityId) return;
+    this.state.workspaceMenuOpen = false;
+    if (this.state.activeCommunityId === communityId) {
+      this.emit();
+      return;
+    }
     this.state.activeCommunityId = communityId;
     this.state.drawer = null;
     this.state.activeThreadId = null;
     this.state.replyToMessageId = null;
     this.state.editingMessageId = null;
-    const channels = this.getOrderedSections(communityId);
-    const first = channels.starred[0] ?? channels.channels[0] ?? channels.dms[0] ?? null;
+    const sections = this.getOrderedSections(communityId);
+    const nonDmAll = [...sections.starred, ...sections.channels].filter((c) => !c.isDm);
+    const general = nonDmAll.find(
+      (c) => c.name.toLowerCase() === "general" || c.id.toLowerCase() === "general"
+    );
+    const first = general ?? nonDmAll[0] ?? sections.starred[0] ?? sections.dms[0] ?? null;
     this.state.activeChannelId = first?.id ?? null;
     if (first) {
       this.relay.subscribeChannel(communityId, first.id);
@@ -871,9 +1006,13 @@ export class HornetStore {
     this.emit();
   }
 
-  selectChannel(channelId: string): void {
+  selectChannel(channelId: string, userInitiated = true): void {
     const communityId = this.state.activeCommunityId;
     if (!communityId) return;
+    if (userInitiated) {
+      this.userSelectedChannel.add(communityId);
+    }
+    this.state.workspaceMenuOpen = false;
     this.state.activeChannelId = channelId;
     this.state.drawer = null;
     this.state.activeThreadId = null;
@@ -1843,23 +1982,62 @@ export class HornetStore {
     void nativeShell.setBadge(totalMentions, hasUnread).catch(() => {});
   }
 
+  private getProfile(pubkey: string): UserProfile | undefined {
+    return this.state.profiles[pubkey] ?? this.state.profiles[pubkey.toLowerCase()];
+  }
+
   getDisplayName(pubkey: string): string {
-    const p = this.state.profiles[pubkey];
+    const p = this.getProfile(pubkey);
     return p?.display_name || p?.name || `${pubkey.slice(0, 8)}...`;
   }
 
   getHandle(pubkey: string): string {
-    const p = this.state.profiles[pubkey];
+    const p = this.getProfile(pubkey);
     return p?.name || p?.display_name?.toLowerCase().replace(/\s+/g, "") || pubkey.slice(0, 8);
   }
 
   getChannelLabel(channel: Channel): string {
     if (!channel.isDm) return channel.name;
-    const myPk = this.state.identity?.pubkey;
-    const peers = channel.participants.filter((p) => p !== myPk);
-    if (peers.length === 0) return channel.name;
-    return peers.map((p) => this.getDisplayName(p)).join(", ");
+    const myPk = this.state.identity?.pubkey?.toLowerCase();
+    const peers = channel.participants.filter((p) => p.toLowerCase() !== myPk);
+    if (peers.length > 0) {
+      const resolvedNames = peers.map((p) => {
+        const prof = this.getProfile(p);
+        return prof?.display_name || prof?.name || null;
+      });
+      if (resolvedNames.every((n): n is string => Boolean(n))) {
+        return resolvedNames.join(", ");
+      }
+      const fallback = formatDmChannelName(channel.name, myPk ? this.getProfile(myPk) : undefined);
+      if (fallback) return fallback;
+      return peers.map((p) => this.getDisplayName(p)).join(", ");
+    }
+    return formatDmChannelName(channel.name, myPk ? this.getProfile(myPk) : undefined) || channel.name;
   }
+}
+
+
+function formatDmChannelName(rawName: string, myProfile?: UserProfile): string {
+  const trimmed = rawName.trim();
+  if (!trimmed || trimmed === "Direct Message") return "";
+  if (/^dm-[0-9a-f]{64}-[0-9a-f]{64}$/i.test(trimmed)) return "";
+  if (!trimmed.toLowerCase().startsWith("dm-")) return trimmed;
+  const parts = trimmed
+    .slice(3)
+    .split(/[-_]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return "";
+  const myTokens = new Set<string>();
+  if (myProfile?.name) myTokens.add(myProfile.name.trim().toLowerCase());
+  if (myProfile?.display_name) {
+    myTokens.add(myProfile.display_name.trim().toLowerCase());
+    const first = myProfile.display_name.trim().split(/\s+/)[0];
+    if (first) myTokens.add(first.toLowerCase());
+  }
+  const filtered = parts.length > 1 ? parts.filter((p) => !myTokens.has(p.toLowerCase())) : parts;
+  const chosen = filtered.length > 0 ? filtered : parts;
+  return chosen.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(", ");
 }
 
 export function formatBytes(bytes: number): string {

@@ -76,7 +76,7 @@ function renderAddCommunityModal(store: HornetStore): string {
       <div class="modal-card" role="dialog" aria-modal="true" aria-label="Add Community">
         <div class="modal-head">
           <h3>Add Community</h3>
-          <button type="button" class="icon-btn" data-close-modal>${ICONS.close}</button>
+          <button type="button" class="icon-btn" data-close-modal aria-label="Close" title="Close">${ICONS.close}</button>
         </div>
         <form id="form-add-community" class="modal-body">
           <label class="field">
@@ -107,7 +107,7 @@ function renderCreateChannelModal(): string {
       <div class="modal-card" role="dialog" aria-modal="true" aria-label="Create Channel">
         <div class="modal-head">
           <h3>Create Channel</h3>
-          <button type="button" class="icon-btn" data-close-modal>${ICONS.close}</button>
+          <button type="button" class="icon-btn" data-close-modal aria-label="Close" title="Close">${ICONS.close}</button>
         </div>
         <form id="form-create-channel" class="modal-body">
           <label class="field">
@@ -140,7 +140,7 @@ function renderNewDmModal(store: HornetStore): string {
       <div class="modal-card" role="dialog" aria-modal="true" aria-label="New Direct Message">
         <div class="modal-head">
           <h3>New Direct Message (NIP-44)</h3>
-          <button type="button" class="icon-btn" data-close-modal>${ICONS.close}</button>
+          <button type="button" class="icon-btn" data-close-modal aria-label="Close" title="Close">${ICONS.close}</button>
         </div>
         <div class="modal-body">
           <form id="form-new-dm" class="inline-form">
@@ -264,7 +264,7 @@ function renderSearchModal(store: HornetStore): string {
         <div class="switcher-input-wrap">
           <span class="ico">${ICONS.search}</span>
           <input type="text" id="input-fulltext-search" value="${escapeHtml(store.state.searchQuery)}" placeholder="Search messages in current community..." autofocus />
-          <button type="button" class="icon-btn" data-close-modal>${ICONS.close}</button>
+          <button type="button" class="icon-btn" data-close-modal aria-label="Close" title="Close">${ICONS.close}</button>
         </div>
         <div class="search-results">
           ${
@@ -308,7 +308,7 @@ function renderLightboxModal(store: HornetStore): string {
           <div class="lightbox-actions">
             <button type="button" class="btn secondary sm" id="btn-lb-copy">${ICONS.copy} Copy</button>
             <button type="button" class="btn secondary sm" id="btn-lb-download">${ICONS.download} Save</button>
-            <button type="button" class="icon-btn" data-close-modal>${ICONS.close}</button>
+            <button type="button" class="icon-btn" data-close-modal aria-label="Close" title="Close">${ICONS.close}</button>
           </div>
         </div>
         <div class="lightbox-stage">
