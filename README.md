@@ -1,23 +1,23 @@
 # Hornet
 
-A native Bezel and Clack desktop client for Buzz relays — 135× smaller on disk and 226× smaller binary than stock Buzz, with zero Tauri and zero bundled runtimes.
+A native Bezel and Clack desktop client for Buzz relays — 131× smaller on disk and 213× smaller binary than stock Buzz, with zero Tauri and zero bundled runtimes.
 
-**1.55 MB app bundle, 819 KB native binary, and 267.8 ms cold startup vs. 210.7 MB and 180.5 MB for stock Buzz.**
+**1.61 MB app bundle, 869 KB native binary, and 354.8 ms cold startup vs. 210.7 MB and 180.5 MB for stock Buzz.**
 
 [Website](https://paretocybernetics.com/projects/hornet/) · [Benchmarks](docs/BENCHMARKS.md) · [Architecture](docs/ARCHITECTURE.md) · [Releases](https://github.com/michael-berardi/hornet/releases) · [Changelog](CHANGELOG.md)
 
-| Metric (Apple M5 Max, macOS 27.0.1, 2026-12-29) | Hornet 0.1.1 (Bezel + Clack) | Stock Buzz 1.0.21 (Tauri v2) | Advantage |
+| Metric (Apple M5 Max, macOS 27.0.1, 2026-12-29) | Hornet 0.2.1 (Bezel + Clack) | Stock Buzz 1.0.21 (Tauri v2) | Advantage |
 | --- | ---: | ---: | ---: |
-| App bundle on disk | **1.55 MB** | 210.7 MB | **135× smaller** |
-| Main native executable | **819 KB** | 180.5 MB | **226× smaller** |
+| App bundle on disk | **1.61 MB** | 210.7 MB | **131× smaller** |
+| Main native executable | **869 KB** | 180.5 MB | **213× smaller** |
 | Bundled sidecar binaries | **0 B** | 30.1 MB | **Eliminated** |
-| Native host process memory (`footprint`) | **24.0 MB** | 47.0 MB (running session) | **2.0× less RAM** |
-| Hornet active workspace total (host + WebContent) | **70.0 MB** | — | Zero `tauri.localhost` |
-| Hornet cold startup to interactive UI | **267.8 ms** (median of 5) | — | **Sub-300 ms** |
+| Native host process memory (`footprint`) | **28.0 MB** | 50.0 MB (running session) | **1.8× less RAM** |
+| Hornet active workspace total (host + WebContent) | **57.0 MB** | — | Zero `tauri.localhost` |
+| Hornet cold startup to interactive UI | **354.8 ms** (median of 5) | — | **Sub-400 ms** |
 
 Measured stock vs. stock with `scripts/bench-vs-buzz.sh`. Full methodology and native cryptography timings are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
-![Hornet 0.1.1 desktop workspace on macOS showing community rail, drag-and-drop sidebar sections, channels, markdown messages, reactions, and composer](docs/assets/hornet-workspace.webp)
+![Hornet 0.2.1 desktop workspace on macOS showing community rail, drag-and-drop sidebar sections, channels, markdown messages, reactions, and composer](docs/assets/hornet-workspace.webp)
 
 ## Why Hornet
 
