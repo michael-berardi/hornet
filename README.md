@@ -35,7 +35,7 @@ Requires macOS 14+ on Apple Silicon.
 curl -fsSL https://raw.githubusercontent.com/michael-berardi/hornet/main/scripts/install.sh | sh
 ```
 
-Or build from source with [Bezel 0.7.13+](https://github.com/michael-berardi/bezel) and [Clack 0.10.12+](https://github.com/michael-berardi/clack):
+Or build from source with [Bezel 0.7.13+](https://github.com/michael-berardi/bezel) and [Clack 0.10.13+](https://github.com/michael-berardi/clack):
 
 ```bash
 git clone https://github.com/michael-berardi/hornet.git
