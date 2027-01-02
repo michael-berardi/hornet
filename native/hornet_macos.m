@@ -41,7 +41,7 @@ static const NSUInteger kMaxUploadBytes = 50U * 1024U * 1024U;
 
 static NSString *hornet_app_version(void) {
     NSString *v = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-    return ([v isKindOfClass:[NSString class]] && v.length > 0) ? v : @"0.2.4";
+    return ([v isKindOfClass:[NSString class]] && v.length > 0) ? v : @"0.2.5";
 }
 
 static NSString *infer_mime_for_path(NSString *path) {
@@ -1921,7 +1921,7 @@ static char *handle_shell(NSDictionary *req) {
             @"name": @"Hornet",
             @"version": hornet_app_version(),
             @"bezelVersion": [NSString stringWithUTF8String:bezel_version() ?: "0.7.13"],
-            @"clackVersion": @"0.10.13",
+            @"clackVersion": @"0.11.0",
             @"platform": @"macos",
         });
     }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.5 — 2027-01-02
+
+### Changed
+
+- Rebuilt on Clack 0.11.0 and Bezel 0.7.13.
+
 ## 0.2.4 — 2027-01-01
 
 ### Changed
